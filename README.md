@@ -37,6 +37,25 @@ cargo run --features desktop -- desktop
 `desktop` is a reserved command. Use `./desktop` when the project directory is
 named `desktop`.
 
+The default desktop feature uses GPUI's Wayland backend. For an X11 desktop,
+enable the additional `desktop-x11` feature:
+
+```bash
+cargo run --features desktop-x11 -- desktop
+```
+
+Linux desktop builds require GPUI's native development libraries. In particular,
+an X11 build needs the `libxkbcommon-x11` linker library, not just its runtime
+`libxkbcommon-x11.so.0` file. On Fedora, install the development packages with:
+
+```bash
+sudo dnf install libxkbcommon-devel libxkbcommon-x11-devel
+```
+
+On Debian or Ubuntu, the corresponding packages are `libxkbcommon-dev` and
+`libxkbcommon-x11-dev`. If a library is installed in a non-system location, add
+its library directory to `LIBRARY_PATH` before building.
+
 ### Make targets
 
 The [`Makefile`](Makefile) provides the same commands without typing Cargo
@@ -45,7 +64,8 @@ arguments:
 ```bash
 make run          # terminal chat
 make run-project  # chat rooted at the current directory
-make desktop      # native desktop UI
+make desktop      # Wayland native desktop UI
+make desktop-x11  # X11 native desktop UI (requires X11 development libraries)
 make build        # debug build
 make release      # optimized build
 make check        # formatting, Clippy, tests, and desktop checks
@@ -112,6 +132,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo check --features desktop --all-targets
+cargo check --features desktop-x11 --all-targets
 ```
 
 The desktop feature pins GPUI `0.3.0`; upgrade GPUI and `gpui_platform`

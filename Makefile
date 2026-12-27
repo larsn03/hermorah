@@ -1,6 +1,6 @@
 CARGO ?= cargo
 
-.PHONY: build build-desktop run run-project desktop doctor test check fmt clean release release-desktop install
+.PHONY: build build-desktop run run-project desktop desktop-x11 doctor test check fmt clean release release-desktop install
 
 build:
 	$(CARGO) build
@@ -17,6 +17,9 @@ run-project:
 desktop:
 	$(CARGO) run --features desktop -- desktop
 
+desktop-x11:
+	$(CARGO) run --features desktop-x11 -- desktop
+
 doctor:
 	$(CARGO) run -- doctor
 
@@ -29,6 +32,7 @@ check:
 	$(CARGO) clippy --features desktop --all-targets -- -D warnings
 	$(CARGO) test
 	$(CARGO) check --features desktop --all-targets
+	$(CARGO) check --features desktop-x11 --all-targets
 
 fmt:
 	$(CARGO) fmt
