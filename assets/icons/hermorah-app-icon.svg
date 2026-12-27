@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" role="img" aria-labelledby="spellbook-icon-title spellbook-icon-desc">
+  <title id="spellbook-icon-title">Hermorah primary app icon — Apocryphal Archive</title>
+  <desc id="spellbook-icon-desc">A dark many-eyed creature with tentacles emerging from an ancient open book and a glowing cyan eye.</desc>
+  <defs>
+    <radialGradient id="archive-background" cx="50%" cy="45%" r="75%">
+      <stop offset="0" stop-color="#263b32"/>
+      <stop offset=".55" stop-color="#111d19"/>
+      <stop offset="1" stop-color="#080d0b"/>
+    </radialGradient>
+    <radialGradient id="archive-core" cx="42%" cy="38%" r="65%">
+      <stop offset="0" stop-color="#e3fff4"/>
+      <stop offset=".25" stop-color="#8df5e6"/>
+      <stop offset=".65" stop-color="#3db7ad"/>
+      <stop offset="1" stop-color="#123f3a"/>
+    </radialGradient>
+    <g id="archive-eye">
+      <circle r="22" fill="#d8d6a8"/>
+      <circle r="12" fill="#657a45"/>
+      <circle r="6" fill="#07100d"/>
+      <circle cx="-5" cy="-6" r="3" fill="#f2f0d0"/>
+    </g>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#archive-background)"/>
+  <path d="M92 292Q176 264 256 306V456Q184 418 92 440Z" fill="#a6aa87" stroke="#07100d" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M420 292Q336 264 256 306V456Q328 418 420 440Z" fill="#c2c3a0" stroke="#07100d" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M256 306V456" fill="none" stroke="#07100d" stroke-width="8" stroke-linecap="round"/>
+  <path d="M120 330Q176 308 224 330M120 362Q176 340 224 362M120 394Q176 372 224 394M288 330Q336 308 392 330M288 362Q336 340 392 362M288 394Q336 372 392 394" fill="none" stroke="#536047" stroke-width="6" stroke-linecap="round"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M188 174C130 134 112 76 62 96C28 110 38 152 70 150" stroke="#0a1410" stroke-width="30"/>
+    <path d="M324 174C382 134 400 76 450 96C484 110 474 152 442 150" stroke="#0a1410" stroke-width="30"/>
+    <path d="M174 230C112 230 82 194 42 214C12 228 22 266 54 260" stroke="#0a1410" stroke-width="26"/>
+    <path d="M338 230C400 230 430 266 470 246C500 232 490 194 458 200" stroke="#0a1410" stroke-width="26"/>
+  </g>
+  <g fill="none" stroke="#4b5b3d" stroke-width="6" stroke-linecap="round" opacity=".65">
+    <path d="M188 174C130 134 112 76 62 96C28 110 38 152 70 150"/>
+    <path d="M324 174C382 134 400 76 450 96C484 110 474 152 442 150"/>
+  </g>
+  <path d="M256 82C330 76 382 128 386 194C410 244 370 312 318 330C280 378 214 364 184 320C126 314 104 256 126 202C112 140 176 88 256 82Z" fill="#0a1410"/>
+  <use xlink:href="#archive-eye" transform="translate(150 130) scale(.8)"/>
+  <use xlink:href="#archive-eye" transform="translate(220 90) scale(.55)"/>
+  <use xlink:href="#archive-eye" transform="translate(310 95) scale(.65)"/>
+  <use xlink:href="#archive-eye" transform="translate(370 140) scale(.85)"/>
+  <use xlink:href="#archive-eye" transform="translate(390 220) scale(.55)"/>
+  <use xlink:href="#archive-eye" transform="translate(360 300) scale(.75)"/>
+  <use xlink:href="#archive-eye" transform="translate(290 340) scale(.5)"/>
+  <use xlink:href="#archive-eye" transform="translate(200 340) scale(.7)"/>
+  <use xlink:href="#archive-eye" transform="translate(130 290) scale(.55)"/>
+  <use xlink:href="#archive-eye" transform="translate(115 210) scale(.75)"/>
+  <circle cx="256" cy="210" r="88" fill="#3db7ad" opacity=".18"/>
+  <circle cx="256" cy="210" r="82" fill="#07100d" stroke="#536047" stroke-width="8"/>
+  <circle cx="256" cy="210" r="62" fill="url(#archive-core)"/>
+  <ellipse cx="256" cy="210" rx="18" ry="48" fill="#07100d"/>
+  <circle cx="230" cy="180" r="12" fill="#d8fff4" opacity=".85"/>
+</svg>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="favicon-title favicon-desc">
+  <title id="favicon-title">Hermorah Apocryphal Archive favicon</title>
+  <desc id="favicon-desc">A simplified ancient open book with a glowing cyan eye and small daedric eyes.</desc>
+  <defs>
+    <radialGradient id="favicon-core" cx="42%" cy="38%" r="65%">
+      <stop offset="0" stop-color="#e3fff4"/>
+      <stop offset=".35" stop-color="#8df5e6"/>
+      <stop offset="1" stop-color="#1b6f68"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0a1410"/>
+  <g fill="none" stroke="#536047" stroke-width="4" stroke-linecap="round">
+    <path d="M18 25C8 18 8 8 16 10C21 11 21 16 17 18"/>
+    <path d="M46 25C56 18 56 8 48 10C43 11 43 16 47 18"/>
+  </g>
+  <path d="M18 20Q32 8 46 20Q32 32 18 20Z" fill="#d8d6a8" stroke="#07100d" stroke-width="2"/>
+  <circle cx="32" cy="20" r="8" fill="#20745f"/>
+  <ellipse cx="32" cy="20" rx="3" ry="7" fill="#07100d"/>
+  <circle cx="29" cy="17" r="1.8" fill="#d8fff4"/>
+  <path d="M8 36Q20 30 32 37V59Q20 53 8 56Z" fill="#a6aa87" stroke="#07100d" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M56 36Q44 30 32 37V59Q44 53 56 56Z" fill="#c2c3a0" stroke="#07100d" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M32 37V59" fill="none" stroke="#07100d" stroke-width="2" stroke-linecap="round"/>
+  <path d="M13 42Q20 39 26 42M13 48Q20 45 26 48M38 42Q44 39 51 42M38 48Q44 45 51 48" fill="none" stroke="#536047" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="12" cy="15" r="4" fill="#d8d6a8"/>
+  <circle cx="12" cy="15" r="1.8" fill="#07100d"/>
+  <circle cx="52" cy="15" r="4" fill="#d8d6a8"/>
+  <circle cx="52" cy="15" r="1.8" fill="#07100d"/>
+</svg>

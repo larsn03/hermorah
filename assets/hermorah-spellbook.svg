@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 220" role="img" aria-labelledby="book-title book-desc">
+  <title id="book-title">Hermorah — Open Spellbook</title>
+  <desc id="book-desc">An open book with a gold spark, beside the Hermorah wordmark.</desc>
+  <g transform="translate(24 40)">
+    <path d="M8 20Q42 8 64 28v76Q40 88 8 100Z" fill="#f4f0e8" stroke="#291a46" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M120 20Q86 8 64 28v76Q88 88 120 100Z" fill="#fffdf8" stroke="#291a46" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M64 28v76" stroke="#7655b5" stroke-width="5" stroke-linecap="round"/>
+    <path d="M24 42q20-6 28 2M24 58q20-6 28 2M76 44q20-8 28-2M76 60q20-8 28-2" fill="none" stroke="#7655b5" stroke-width="4" stroke-linecap="round"/>
+    <path d="m106 2 5 12 12 5-12 5-5 12-5-12-12-5 12-5Z" fill="#f2c14e"/>
+  </g>
+  <text x="160" y="112" fill="currentColor" color="#172033" font-family="system-ui, sans-serif" font-size="54" font-weight="700" letter-spacing="-1">hermorah</text>
+  <text x="162" y="148" fill="#527066" color="#527066" font-family="system-ui, sans-serif" font-size="18" letter-spacing="2">AI AGENT HARNESS</text>
+</svg>

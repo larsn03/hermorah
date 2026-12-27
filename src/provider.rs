@@ -1,0 +1,555 @@
+use crate::config::{ModelConfig, ProviderConfig, ProviderKind};
+use crate::types::{Event, Message, ToolCall};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use thiserror::Error;
+use tokio::sync::mpsc::UnboundedSender;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum ProviderError {
+    #[error("provider request failed: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("provider returned {status}: {body}")]
+    Status {
+        status: reqwest::StatusCode,
+        body: String,
+    },
+    #[error("invalid provider response: {0}")]
+    Response(String),
+    #[error("missing API key for provider")]
+    MissingKey(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProviderOutput {
+    pub content: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+}
+
+#[derive(Clone)]
+pub struct ProviderClient {
+    client: reqwest::Client,
+}
+
+impl Default for ProviderClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProviderClient {
+    pub fn new() -> Self {
+        Self {
+            client: reqwest::Client::new(),
+        }
+    }
+
+    pub async fn chat(
+        &self,
+        provider: &ProviderConfig,
+        model: &ModelConfig,
+        messages: &[Message],
+        events: &UnboundedSender<Event>,
+    ) -> Result<ProviderOutput, ProviderError> {
+        if provider.kind == ProviderKind::Echo {
+            let input = messages
+                .iter()
+                .rev()
+                .filter(|message| message.role == "user")
+                .find_map(|message| message.content.clone())
+                .unwrap_or_else(|| "(empty message)".into());
+            let content = format!("Offline echo: {input}");
+            let _ = events.send(Event::MessageDelta {
+                text: content.clone(),
+            });
+            return Ok(ProviderOutput {
+                content: Some(content),
+                tool_calls: Vec::new(),
+            });
+        }
+
+        let key_env = provider.credential_env();
+        let api_key =
+            std::env::var(&key_env).map_err(|_| ProviderError::MissingKey(key_env.clone()))?;
+        let base = provider.base_url.trim_end_matches('/');
+        let endpoint = match provider.kind {
+            ProviderKind::OpenAI => format!("{base}/chat/completions"),
+            ProviderKind::Anthropic => format!("{base}/messages"),
+            ProviderKind::Echo => unreachable!(),
+        };
+        let body = match provider.kind {
+            ProviderKind::OpenAI => openai_request(messages, model),
+            ProviderKind::Anthropic => anthropic_request(messages, model),
+            ProviderKind::Echo => unreachable!(),
+        };
+        let mut request = self.client.post(endpoint).json(&body);
+        if provider.kind == ProviderKind::OpenAI {
+            request = request.bearer_auth(api_key);
+        } else {
+            request = request
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01");
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ProviderError::Status { status, body });
+        }
+        let is_event_stream = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.contains("text/event-stream"))
+            .unwrap_or(false);
+        if !is_event_stream {
+            let body = response.text().await?;
+            return parse_non_streaming(provider.kind, &body, events);
+        }
+        consume_event_stream(response, provider.kind, events).await
+    }
+}
+
+fn parse_non_streaming(
+    kind: ProviderKind,
+    body: &str,
+    events: &UnboundedSender<Event>,
+) -> Result<ProviderOutput, ProviderError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|error| ProviderError::Response(error.to_string()))?;
+    let mut output = ProviderOutput::default();
+    match kind {
+        ProviderKind::OpenAI => {
+            let message = value
+                .pointer("/choices/0/message")
+                .ok_or_else(|| ProviderError::Response("missing choices[0].message".into()))?;
+            if let Some(content) = message.get("content").and_then(Value::as_str) {
+                output.content = Some(content.into());
+                let _ = events.send(Event::MessageDelta {
+                    text: content.into(),
+                });
+            }
+            if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let id = if id.is_empty() {
+                        Uuid::new_v4().to_string()
+                    } else {
+                        id.into()
+                    };
+                    let function = call.get("function").cloned().unwrap_or_default();
+                    let name = function
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let arguments = function
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .map(|arguments| {
+                            serde_json::from_str(arguments)
+                                .unwrap_or_else(|_| Value::String(arguments.into()))
+                        })
+                        .unwrap_or_else(|| json!({}));
+                    output.tool_calls.push(ToolCall::new(id, name, arguments));
+                }
+            }
+        }
+        ProviderKind::Anthropic => {
+            let blocks = value
+                .get("content")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    ProviderError::Response("missing Anthropic content blocks".into())
+                })?;
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            output
+                                .content
+                                .get_or_insert_with(String::new)
+                                .push_str(text);
+                            let _ = events.send(Event::MessageDelta { text: text.into() });
+                        }
+                    }
+                    Some("tool_use") => {
+                        let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
+                        let id = if id.is_empty() {
+                            Uuid::new_v4().to_string()
+                        } else {
+                            id.into()
+                        };
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let arguments = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                        output.tool_calls.push(ToolCall::new(id, name, arguments));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ProviderKind::Echo => unreachable!(),
+    }
+    Ok(output)
+}
+
+async fn consume_event_stream(
+    response: reqwest::Response,
+    kind: ProviderKind,
+    events: &UnboundedSender<Event>,
+) -> Result<ProviderOutput, ProviderError> {
+    let mut buffer = Vec::<u8>::new();
+    let mut openai = OpenAiStream::default();
+    let mut anthropic = AnthropicStream::default();
+    let mut done = false;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        buffer.extend_from_slice(&chunk);
+        while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=position).collect();
+            let line = String::from_utf8_lossy(&line);
+            let finished = match kind {
+                ProviderKind::OpenAI => handle_openai_line(&line, &mut openai, events)?,
+                ProviderKind::Anthropic => handle_anthropic_line(&line, &mut anthropic, events)?,
+                ProviderKind::Echo => unreachable!(),
+            };
+            if finished {
+                done = true;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    if !done && !buffer.is_empty() {
+        let line = String::from_utf8_lossy(&buffer);
+        match kind {
+            ProviderKind::OpenAI => {
+                handle_openai_line(&line, &mut openai, events)?;
+            }
+            ProviderKind::Anthropic => {
+                handle_anthropic_line(&line, &mut anthropic, events)?;
+            }
+            ProviderKind::Echo => unreachable!(),
+        }
+    }
+    let content = match kind {
+        ProviderKind::OpenAI => {
+            if openai.content.is_empty() {
+                None
+            } else {
+                Some(openai.content)
+            }
+        }
+        ProviderKind::Anthropic => {
+            if anthropic.content.is_empty() {
+                None
+            } else {
+                Some(anthropic.content)
+            }
+        }
+        ProviderKind::Echo => None,
+    };
+    let tools = match kind {
+        ProviderKind::OpenAI => finish_tool_fragments(openai.tools)?,
+        ProviderKind::Anthropic => finish_tool_fragments(anthropic.tools)?,
+        ProviderKind::Echo => Vec::new(),
+    };
+    Ok(ProviderOutput {
+        content,
+        tool_calls: tools,
+    })
+}
+
+fn handle_openai_line(
+    line: &str,
+    state: &mut OpenAiStream,
+    events: &UnboundedSender<Event>,
+) -> Result<bool, ProviderError> {
+    let line = line.trim();
+    if line.is_empty() {
+        return Ok(false);
+    }
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(false);
+    };
+    let data = data.trim();
+    if data == "[DONE]" {
+        return Ok(true);
+    }
+    let value: Value =
+        serde_json::from_str(data).map_err(|error| ProviderError::Response(error.to_string()))?;
+    let Some(delta) = value.pointer("/choices/0/delta") else {
+        return Ok(false);
+    };
+    if let Some(content) = delta.get("content").and_then(Value::as_str) {
+        state.content.push_str(content);
+        let _ = events.send(Event::MessageDelta {
+            text: content.into(),
+        });
+    }
+    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let fragment = state.tools.entry(index).or_default();
+            if let Some(id) = call.get("id").and_then(Value::as_str) {
+                fragment.id = id.into();
+            }
+            if let Some(function) = call.get("function") {
+                if let Some(name) = function.get("name").and_then(Value::as_str) {
+                    fragment.name = name.into();
+                }
+                if let Some(arguments) = function.get("arguments") {
+                    if let Some(arguments) = arguments.as_str() {
+                        fragment.arguments.push_str(arguments);
+                    } else {
+                        fragment.arguments.push_str(&arguments.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn handle_anthropic_line(
+    line: &str,
+    state: &mut AnthropicStream,
+    events: &UnboundedSender<Event>,
+) -> Result<bool, ProviderError> {
+    let line = line.trim();
+    if line.is_empty() {
+        return Ok(false);
+    }
+    if let Some(event) = line.strip_prefix("event:") {
+        state.event = event.trim().into();
+        return Ok(false);
+    }
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(false);
+    };
+    let data = data.trim();
+    if data == "[DONE]" {
+        return Ok(true);
+    }
+    let value: Value =
+        serde_json::from_str(data).map_err(|error| ProviderError::Response(error.to_string()))?;
+    match state.event.as_str() {
+        "content_block_start" => {
+            let block = value.get("content_block").cloned().unwrap_or_default();
+            let index = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                let fragment = state.tools.entry(index).or_default();
+                if let Some(id) = block.get("id").and_then(Value::as_str) {
+                    fragment.id = id.into();
+                }
+                if let Some(name) = block.get("name").and_then(Value::as_str) {
+                    fragment.name = name.into();
+                }
+                state.current_tool = Some(index);
+            } else {
+                state.current_tool = None;
+            }
+        }
+        "content_block_delta" => {
+            if let Some(delta) = value.get("delta") {
+                if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                    state.content.push_str(text);
+                    let _ = events.send(Event::MessageDelta { text: text.into() });
+                }
+                if let Some(arguments) = delta.get("input_json").and_then(Value::as_str) {
+                    if let Some(index) = state.current_tool {
+                        state
+                            .tools
+                            .entry(index)
+                            .or_default()
+                            .arguments
+                            .push_str(arguments);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
+}
+
+#[derive(Default)]
+struct OpenAiStream {
+    content: String,
+    tools: BTreeMap<usize, ToolFragment>,
+}
+
+#[derive(Default)]
+struct AnthropicStream {
+    content: String,
+    tools: BTreeMap<usize, ToolFragment>,
+    current_tool: Option<usize>,
+    event: String,
+}
+
+#[derive(Default)]
+struct ToolFragment {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+fn finish_tool_fragments(
+    fragments: BTreeMap<usize, ToolFragment>,
+) -> Result<Vec<ToolCall>, ProviderError> {
+    let mut calls = Vec::new();
+    for (_, fragment) in fragments {
+        if fragment.name.is_empty() {
+            continue;
+        }
+        let arguments = if fragment.arguments.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&fragment.arguments).map_err(|error| {
+                ProviderError::Response(format!("invalid tool arguments: {error}"))
+            })?
+        };
+        let id = if fragment.id.is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            fragment.id
+        };
+        calls.push(ToolCall::new(id, fragment.name, arguments));
+    }
+    Ok(calls)
+}
+
+fn openai_request(messages: &[Message], model: &ModelConfig) -> Value {
+    json!({
+        "model": model.id,
+        "max_tokens": model.max_output,
+        "stream": true,
+        "messages": openai_messages(messages),
+        "tools": openai_tools(),
+    })
+}
+
+fn openai_messages(messages: &[Message]) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|message| {
+            let content = message.content.clone().unwrap_or_default();
+            match message.role.as_str() {
+                "assistant" if !message.tool_calls.is_empty() => {
+                    let calls = message.tool_calls.iter().map(|call| {
+                        json!({
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".into()),
+                            }
+                        })
+                    }).collect::<Vec<_>>();
+                    json!({
+                        "role": "assistant",
+                        "content": if content.is_empty() { Value::Null } else { Value::String(content) },
+                        "tool_calls": calls,
+                    })
+                }
+                "tool" => json!({
+                    "role": "tool",
+                    "tool_call_id": message.tool_call_id,
+                    "content": message.content,
+                }),
+                _ => json!({"role": message.role, "content": content}),
+            }
+        })
+        .collect()
+}
+
+fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
+    let api_messages = messages
+        .iter()
+        .filter(|message| message.role != "system")
+        .map(|message| {
+            let content = message.content.clone().unwrap_or_default();
+            match message.role.as_str() {
+                "assistant" if !message.tool_calls.is_empty() => {
+                    let mut blocks = Vec::new();
+                    if !content.is_empty() {
+                        blocks.push(json!({"type": "text", "text": content}));
+                    }
+                    for call in &message.tool_calls {
+                        blocks.push(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments}));
+                    }
+                    json!({"role": "assistant", "content": blocks})
+                }
+                "tool" => json!({
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}],
+                }),
+                "user" => json!({"role": "user", "content": [{"type": "text", "text": content}]}),
+                _ => json!({"role": "assistant", "content": [{"type": "text", "text": content}]}),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut body = json!({
+        "model": model.id,
+        "max_tokens": model.max_output,
+        "stream": true,
+        "messages": api_messages,
+        "tools": tool_schemas(),
+    });
+    if let Some(system) = messages.iter().find(|message| message.role == "system") {
+        body["system"] = Value::String(system.content.clone().unwrap_or_default());
+    }
+    body
+}
+
+fn openai_tools() -> Vec<Value> {
+    tool_schemas()
+        .into_iter()
+        .map(|schema| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": schema["name"],
+                    "description": schema["description"],
+                    "parameters": schema["input_schema"],
+                }
+            })
+        })
+        .collect()
+}
+
+fn tool_schemas() -> Vec<Value> {
+    vec![
+        json!({"name":"read","description":"Read a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"}},"required":["path"]}}),
+        json!({"name":"write","description":"Write a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}),
+        json!({"name":"edit","description":"Edit exact text in a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"]}}),
+        json!({"name":"bash","description":"Run one shell command with a timeout.","input_schema":{"type":"object","properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer"}},"required":["command"]}}),
+        json!({"name":"glob","description":"Find files in the workspace.","input_schema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}}),
+        json!({"name":"grep","description":"Search workspace text.","input_schema":{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query"]}}),
+        json!({"name":"web_search","description":"Search with SearXNG.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}),
+        json!({"name":"web_fetch","description":"Fetch readable text from a URL.","input_schema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}}),
+        json!({"name":"todo","description":"Show a checklist.","input_schema":{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object"}}},"required":["todos"]}}),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_openai_tool_call_fragments() {
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = OpenAiStream::default();
+        let line = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":\"note.txt\"}"}}]}}]}"#;
+        handle_openai_line(line, &mut state, &events).unwrap();
+        let calls = finish_tool_fragments(state.tools).unwrap();
+        assert_eq!(calls[0].name, "read");
+        assert_eq!(calls[0].arguments["path"], "note.txt");
+    }
+}

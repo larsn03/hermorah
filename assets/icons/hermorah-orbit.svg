@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" role="img" aria-labelledby="orbit-icon-title orbit-icon-desc">
+  <title id="orbit-icon-title">Hermorah Daedric Orbit app icon</title>
+  <desc id="orbit-icon-desc">A black many-eyed organism with a ring of eyes, radial tentacles, and a glowing cyan center.</desc>
+  <defs>
+    <radialGradient id="orbit-background" cx="50%" cy="45%" r="75%">
+      <stop offset="0" stop-color="#263b32"/>
+      <stop offset=".55" stop-color="#111d19"/>
+      <stop offset="1" stop-color="#080d0b"/>
+    </radialGradient>
+    <radialGradient id="orbit-core" cx="42%" cy="38%" r="65%">
+      <stop offset="0" stop-color="#e3fff4"/>
+      <stop offset=".25" stop-color="#8df5e6"/>
+      <stop offset=".65" stop-color="#3db7ad"/>
+      <stop offset="1" stop-color="#123f3a"/>
+    </radialGradient>
+    <g id="orbit-eye">
+      <circle r="22" fill="#d8d6a8"/>
+      <circle r="12" fill="#657a45"/>
+      <circle r="6" fill="#07100d"/>
+      <circle cx="-5" cy="-6" r="3" fill="#f2f0d0"/>
+    </g>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#orbit-background)"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M188 190C130 150 112 92 62 112C28 126 38 168 70 166" stroke="#0a1410" stroke-width="30"/>
+    <path d="M324 190C382 150 400 92 450 112C484 126 474 168 442 166" stroke="#0a1410" stroke-width="30"/>
+    <path d="M188 322C130 362 112 420 62 400C28 386 38 344 70 346" stroke="#0a1410" stroke-width="30"/>
+    <path d="M324 322C382 362 400 420 450 400C484 386 474 344 442 346" stroke="#0a1410" stroke-width="30"/>
+    <path d="M174 256C112 256 82 220 42 240C12 254 22 292 54 286" stroke="#0a1410" stroke-width="26"/>
+    <path d="M338 256C400 256 430 292 470 272C500 258 490 220 458 226" stroke="#0a1410" stroke-width="26"/>
+  </g>
+  <g fill="none" stroke="#4b5b3d" stroke-width="6" stroke-linecap="round" opacity=".65">
+    <path d="M188 190C130 150 112 92 62 112C28 126 38 168 70 166"/>
+    <path d="M324 190C382 150 400 92 450 112C484 126 474 168 442 166"/>
+    <path d="M188 322C130 362 112 420 62 400C28 386 38 344 70 346"/>
+    <path d="M324 322C382 362 400 420 450 400C484 386 474 344 442 346"/>
+  </g>
+  <path d="M256 118C330 112 382 164 386 230C410 280 370 348 318 366C280 414 214 400 184 356C126 350 104 292 126 238C112 176 176 124 256 118Z" fill="#0a1410"/>
+  <use xlink:href="#orbit-eye" transform="translate(256 86) scale(.55)"/>
+  <use xlink:href="#orbit-eye" transform="translate(350 110) scale(.65)"/>
+  <use xlink:href="#orbit-eye" transform="translate(410 180) scale(.8)"/>
+  <use xlink:href="#orbit-eye" transform="translate(430 270) scale(.55)"/>
+  <use xlink:href="#orbit-eye" transform="translate(370 370) scale(.75)"/>
+  <use xlink:href="#orbit-eye" transform="translate(280 420) scale(.5)"/>
+  <use xlink:href="#orbit-eye" transform="translate(180 390) scale(.65)"/>
+  <use xlink:href="#orbit-eye" transform="translate(110 320) scale(.55)"/>
+  <use xlink:href="#orbit-eye" transform="translate(90 230) scale(.75)"/>
+  <use xlink:href="#orbit-eye" transform="translate(140 130) scale(.65)"/>
+  <circle cx="256" cy="256" r="88" fill="#3db7ad" opacity=".18"/>
+  <circle cx="256" cy="256" r="82" fill="#07100d" stroke="#536047" stroke-width="8"/>
+  <circle cx="256" cy="256" r="62" fill="url(#orbit-core)"/>
+  <ellipse cx="256" cy="256" rx="18" ry="48" fill="#07100d"/>
+  <circle cx="230" cy="226" r="12" fill="#d8fff4" opacity=".85"/>
+</svg>

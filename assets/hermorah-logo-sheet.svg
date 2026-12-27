@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-labelledby="sheet-title sheet-desc">
+  <title id="sheet-title">Hermorah logo concepts</title>
+  <desc id="sheet-desc">Three geometric arcane logo concepts inspired by Hermaeus Mora and forbidden knowledge: Arcane Prism, Open Spellbook, and Orbit.</desc>
+  <rect width="1200" height="760" fill="#f5f3fa"/>
+  <text x="48" y="58" fill="#172033" font-family="system-ui, sans-serif" font-size="30" font-weight="700">Hermorah logo concepts</text>
+  <text x="48" y="88" fill="#527066" font-family="system-ui, sans-serif" font-size="17">Inspired by Hermaeus Mora · Daedric Prince of Forbidden Knowledge</text>
+  <g>
+    <rect x="36" y="116" width="1128" height="188" rx="20" fill="#ffffff" stroke="#ded9e8"/>
+    <text x="60" y="148" fill="#6b4b9a" font-family="system-ui, sans-serif" font-size="16" font-weight="700">01 · ARCANE PRISM · RECOMMENDED</text>
+    <g transform="translate(60 164) scale(.72)">
+      <path d="M64 8 112 36 112 92 64 120 16 92 16 36Z" fill="#291a46"/>
+      <path d="M64 8 112 36 64 60 16 36Z" fill="#7655b5"/>
+      <path d="M16 36 64 60 64 120 16 92Z" fill="#3f2b70"/>
+      <path d="M64 60 112 36 112 92 64 120Z" fill="#20745f"/>
+      <path d="M42 42v48M86 42v48M42 66h44" fill="none" stroke="#f8f5ff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="m116 4 4 10 10 4-10 4-4 10-4-10-10-4 10-4Z" fill="#f2c14e"/>
+    </g>
+    <text x="190" y="244" fill="#172033" font-family="system-ui, sans-serif" font-size="48" font-weight="700">hermorah</text>
+    <text x="192" y="274" fill="#527066" font-family="system-ui, sans-serif" font-size="15" letter-spacing="2">AI AGENT HARNESS</text>
+  </g>
+  <g>
+    <rect x="36" y="324" width="1128" height="188" rx="20" fill="#ffffff" stroke="#ded9e8" stroke-width="1"/>
+    <text x="60" y="356" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#6b4b9a">02 · OPEN SPELLBOOK</text>
+    <g transform="translate(60 372) scale(.72)">
+      <path d="M8 20Q42 8 64 28v76Q40 88 8 100Z" fill="#f4f0e8" stroke="#291a46" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M120 20Q86 8 64 28v76Q88 88 120 100Z" fill="#fffdf8" stroke="#291a46" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M64 28v76" stroke="#7655b5" stroke-width="5" stroke-linecap="round"/>
+      <path d="M24 42q20-6 28 2M24 58q20-6 28 2M76 44q20-8 28-2M76 60q20-8 28-2" fill="none" stroke="#7655b5" stroke-width="4" stroke-linecap="round"/>
+      <path d="m106 2 5 12 12 5-12 5-5 12-5-12-12-5 12-5Z" fill="#f2c14e"/>
+    </g>
+    <text x="190" y="452" fill="#172033" font-family="system-ui, sans-serif" font-size="48" font-weight="700">hermorah</text>
+    <text x="192" y="482" fill="#527066" font-family="system-ui, sans-serif" font-size="15" letter-spacing="2">AI AGENT HARNESS</text>
+  </g>
+  <g>
+    <rect x="36" y="532" width="1128" height="188" rx="20" fill="#ffffff" stroke="#ded9e8" stroke-width="1"/>
+    <text x="60" y="564" fill="#6b4b9a" font-family="system-ui, sans-serif" font-size="16" font-weight="700">03 · ORBIT</text>
+    <g transform="translate(60 580) scale(.72)">
+      <circle cx="64" cy="64" r="56" fill="#291a46"/>
+      <ellipse cx="64" cy="64" rx="70" ry="28" fill="none" stroke="#4db6a4" stroke-width="5" transform="rotate(-24 64 64)"/>
+      <ellipse cx="64" cy="64" rx="70" ry="28" fill="none" stroke="#7655b5" stroke-width="4" transform="rotate(24 64 64)"/>
+      <path d="M42 36v56M86 36v56M42 64h44" fill="none" stroke="#f8f5ff" stroke-width="8" stroke-linecap="round"/>
+      <path d="m116 4 4 10 10 4-10 4-4 10-4-10-10-4 10-4Z" fill="#f2c14e"/>
+    </g>
+    <text x="190" y="660" fill="#172033" font-family="system-ui, sans-serif" font-size="48" font-weight="700">hermorah</text>
+    <text x="192" y="690" fill="#527066" font-family="system-ui, sans-serif" font-size="15" letter-spacing="2">AI AGENT HARNESS</text>
+  </g>
+</svg>

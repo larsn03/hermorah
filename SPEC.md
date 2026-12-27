@@ -1,0 +1,309 @@
+# Hermorah — Rust AI agent harness
+
+> **Status:** v1 implementation specification. The current Rust implementation
+> includes the shared agent runtime, providers, bounded tools, permission gates,
+> JSONL sessions, Ratatui terminal UI, GPUI desktop shell, diagnostics, and the
+> selected **Apocryphal Archive** artwork. This supersedes the AxolCode v0.2
+> prototype description in this directory. Research and API details were checked
+> on **2026-12-27**.
+
+## 1. Product definition
+
+Hermorah is a **model-agnostic, local-first AI agent harness written in Rust**.
+It provides an interactive terminal interface, a native desktop interface, a
+persistent agent runtime, and tools for coding, research, writing, and general
+terminal work. The same agent core must serve both interfaces; the desktop is not
+a separate copy of the business logic.
+
+The name and visual language are inspired by **Hermaeus Mora**, Skyrim's
+**Daedric Prince of Forbidden Knowledge**. Hermorah is the product name inspired
+by that figure (the canonical Skyrim spelling is Hermaeus Mora). That inspiration
+supplies a name and an arcane visual motif, not a demonic personality. Hermorah
+should sound like a clear, capable, helpful AI assistant.
+
+Target platforms are Linux, macOS, and Windows. The TUI uses a Rust terminal UI
+library; the desktop uses **GPUI** and `gpui_platform`. GPUI is a Rust GPU UI
+framework from the Zed team, is Apache-2.0 licensed, and is currently pre-1.0,
+so its crate versions must be pinned and upgraded together deliberately.
+
+## 2. CLI contract
+
+The three requested invocation forms have deliberately different behavior:
+
+| Invocation | Frontend | Workspace behavior |
+|---|---|---|
+| `hermorah` | Terminal UI | Starts **general chat**. No project is adopted automatically; project file/shell tools remain unavailable until a workspace is selected. |
+| `hermorah .` | Terminal UI | Starts a project session rooted at the canonicalized current directory. Project instructions, configuration overrides, and workspace-scoped tools are active. |
+| `hermorah desktop` | Native GPUI desktop | Opens the desktop shell with a workspace picker and the most recent workspace available. |
+
+An explicit path may also be supported as `hermorah [PATH]`. `desktop` is a
+reserved subcommand; use `hermorah ./desktop` when the project directory itself
+is named `desktop`.
+
+Additional options should include `--dir`, `--model`, `--config`, and
+`hermorah doctor`. All forms load the same YAML configuration and use the same
+runtime. Command-line options apply only to the new session without silently
+rewriting the user's configuration.
+
+## 3. Architecture
+
+```text
+CLI / workspace resolver
+        │
+        ▼
+Config + session store + permission policy
+        │
+        ▼
+Shared AgentRuntime
+  provider stream → normalized tool calls → permission gate → tools → results
+        │                         │
+        ├── event stream ────────┼──► Terminal UI (Ratatui)
+        └── event stream ────────┴──► GPUI desktop
+```
+
+A small Cargo package can start with these modules:
+
+- `src/main.rs`: `clap` argument parsing and frontend dispatch.
+- `src/core/`: providers, tools, permissions, sessions, configuration, and the
+  agent loop.
+- `src/tui/`: terminal rendering and key handling.
+- `src/desktop/`: GPUI views, window state, and desktop actions.
+
+The core must not depend on either UI crate. Useful dependencies are `clap`,
+`tokio`, `reqwest`, `serde`, `serde_yaml`, `thiserror`, `uuid`, `ratatui`, `gpui`,
+and `gpui_platform`. Versions are selected during scaffolding, not assumed to be
+stable API contracts.
+
+The runtime emits typed events such as `message_delta`, `tool_started`,
+`tool_finished`, `permission_requested`, and `turn_finished`. Both frontends
+render those events and send the same user actions back to the core. Cancellation,
+retries, output limits, and session recording live in the core.
+
+## 4. Agent loop, tools, and persistence
+
+The loop is:
+
+1. Assemble system instructions, workspace context, and conversation history.
+2. Stream from the configured provider and normalize its tool calls.
+3. Run the shared permission gate before each tool call. Following Pi's
+   `tool_call` extension hook, the gate may allow the call, block it with a
+   reason, or request confirmation from the active frontend.
+4. Execute approved tools and feed results back to the model.
+5. Repeat until the model produces a final answer or the turn is cancelled.
+
+The v1 tool set is intentionally small:
+
+| Tool | Purpose |
+|---|---|
+| `read`, `write`, `edit` | Workspace file inspection and exact-text edits; show a diff before approval. |
+| `bash` | One command per call, with a timeout and bounded output. |
+| `glob`, `grep` | Bounded file search within the workspace. |
+| `web_search`, `web_fetch` | SearXNG search and bounded readable-text fetching. |
+| `todo` | A visible checklist for multi-step research and coding tasks. |
+
+Providers support streaming and tool calling. The initial providers are an
+OpenAI-compatible `/v1/chat/completions` backend and an Anthropic-style
+`/v1/messages` backend; capability checks prevent unsupported model claims.
+API keys come from environment variables rather than being committed to YAML.
+
+Sessions are append-only, versioned JSONL files under the user state directory.
+They record the workspace, model, messages, tool results, and permission changes
+so a session can be resumed without losing its history. Empty sessions are not saved.
+
+## 5. Pi-style permissions
+
+Hermorah follows Pi's permission-gate model rather than inventing a `manual`,
+`accept_edits`, `plan`, or `yolo` mode enum. In the checked Pi source, a
+`tool_call` extension handler can inspect or mutate a call and return
+`{ block: true, reason }`; Pi's examples include a dangerous-command gate and a
+separate read-only plan-mode extension. Pi's older documentation also describes
+its default as YOLO-like, with no permission prompt for every file operation or
+command.
+
+The shared runtime therefore has one permission gate around every tool call:
+
+1. Apply workspace and path-confinement checks.
+2. Evaluate configured `deny`, `ask`, and `allow` rules. Deny wins, then ask,
+   then allow; if no rule matches, the configured fallback applies.
+3. If the decision is ask, emit `permission_requested` and wait for the active
+   frontend. If the decision is allow, execute the call. If the decision is
+   deny, return a blocked result with a useful reason.
+4. A frontend may approve **once**, **always**, or **deny** the call. An
+   **always** decision writes a rule only after the user confirms persistence.
+
+The `allow`/`ask`/`deny` lists are Hermorah's way to express that gate; they are
+not presented as a Pi-wide settings schema. The default fallback is `allow`,
+giving Pi-like YOLO behavior without requiring a prompt for every tool. An
+`ask` fallback asks for every unmatched call, and non-interactive callers block
+an unmatched ask by default. Tool annotations (read-only, destructive, and
+open-world hints) can help choose which calls need confirmation; they are hints,
+not a security boundary.
+
+Rule specifiers include `Bash(git *)`, `Edit(src/**)`, `Read(...)`, `Write(...)`,
+and `WebFetch(...)`. Permission checks must canonicalize paths and prevent symlink
+escapes from the workspace. A blocked tool receives an error result explaining
+why it was blocked, so the model can recover instead of hanging. Optional
+read-only planning is implemented by disabling write tools and allowlisting
+read-only bash commands in the gate, not by claiming that Pi has a built-in
+permission mode. Workspace checks and explicit deny rules remain enforced even
+when the fallback is allow.
+
+## 6. YAML configuration and SearXNG
+
+The default user configuration is `~/.hermorah/config.yaml`; sessions, history,
+and logs live below `~/.hermorah/`. A project may optionally provide
+`.hermorah/config.yaml`. Precedence is **CLI flags → environment → project
+configuration → user configuration**.
+
+A representative configuration is:
+
+```yaml
+version: 1
+model: hosted/primary
+
+providers:
+  hosted:
+    type: openai
+    base_url: https://api.example.com/v1
+    api_key_env: EXAMPLE_API_KEY
+    models:
+      - id: primary
+        context: 128000
+        max_output: 8192
+
+search:
+  provider: searxng
+  base_url: http://localhost:8080
+  timeout_seconds: 10
+  max_results: 8
+  safesearch: 1
+
+permissions:
+  default: allow
+  allow:
+    - "Bash(git status)"
+    - "Bash(cargo test*)"
+    - "Edit(src/**)"
+  ask: []
+  deny:
+    - "Bash(rm -rf *)"
+
+agent:
+  max_turns: 50
+  output_char_limit: 30000
+
+ui:
+  theme: dark
+```
+
+Configuration is validated at startup with useful errors for unknown fields,
+invalid URLs, missing environment variables, and invalid permission decisions.
+
+SearXNG searches use `GET {base_url}/search?q=...&format=json`. The query
+parameter is `q`; optional parameters can include `categories`, `language`,
+`pageno`, `time_range`, and `safesearch`. SearXNG only returns JSON when the
+instance has enabled that format—an unset format can return **403 Forbidden**.
+Hermorah must surface that error with a configuration hint rather than silently
+parsing an HTML error page. Results are bounded by `search.max_results`, and
+requests have a timeout.
+
+## 7. User interfaces
+
+### Terminal UI
+
+The TUI provides a header with model, workspace, active permission rules, and
+context usage; a streaming conversation; collapsible tool blocks; a multiline
+composer; and permission prompts. Slash commands include `/new`, `/resume`,
+`/permissions`, `/model`, `/compact`, `/help`, and `/doctor`. `Esc` interrupts a
+running turn. Both frontends offer the same **once**, **always**, and **deny**
+choices in permission prompts.
+
+### Desktop UI
+
+The desktop resembles **Claude Desktop** in information layout, not in copied
+branding: a session sidebar on the left, the conversation in the center, an
+optional context/tools panel on the right, and a prominent composer. It supports
+streaming answers, tool details, diffs, permission dialogs, settings, and
+keyboard/mouse interaction through native GPUI views.
+
+Both interfaces use the same permission decisions and session events. Neither
+UI executes tools independently of the core.
+
+## 8. Brand, voice, and logo designs
+
+### Voice rules
+
+Hermorah is a name, not a demand for a fantasy character voice. The system prompt
+should say, in substance:
+
+> You are Hermorah, a helpful AI coding and research assistant. Be clear,
+> concise, and practical. Do not role-play Hermaeus Mora or adopt a demonic or
+> archaic fantasy persona.
+
+Use ordinary, direct language such as “I’ll inspect the project, make the smallest
+change, and run the tests.” Avoid forced phrases such as “Hark!”, “Vermis”,
+“thou shalt”, and demonic warnings unless an error actually needs one.
+
+### Logo concepts
+
+The icons now follow the supplied Hermaeus Mora reference: a black organic
+mass, many small eyes, curling tentacles, a glowing cyan center, and dark
+library edges. The **Apocryphal Archive** is the selected primary mark; the
+other designs remain alternatives. The assistant itself remains non-demonic.
+
+![Hermorah daedric icon concepts](assets/icons/icon-sheet.png)
+
+| Concept | Visual idea | Best use |
+|---|---|---|
+| **Daedric Mass** | An irregular black many-eyed organism with radial tentacles and a glowing cyan eye; dark book-like edges suggest Apocrypha. | Alternative concept; organic and grotesque rather than cleanly geometric. |
+| **Apocryphal Archive** | A many-eyed creature emerging from an open ancient book, with a cyan eye and dark olive pages. | **Selected primary mark** for Hermorah; a grotesque, book-centered option for general chat and documentation. |
+| **Daedric Orbit** | A ring of eyes around a black organism with radial tentacles and a cyan center. | Alternative concept for the desktop shell. |
+
+The individual editable wordmark assets are:
+
+- [Arcane Prism](assets/hermorah-prism.svg)
+- [Open Spellbook](assets/hermorah-spellbook.svg)
+- [Orbit](assets/hermorah-orbit.svg)
+
+Square application icons and PNG exports are available in `assets/icons/`:
+
+- [Apocryphal Archive — primary app icon](assets/icons/hermorah-app-icon.svg)
+- [Daedric Mass — alternative](assets/icons/hermorah-prism.svg)
+- [Daedric Orbit — alternative](assets/icons/hermorah-orbit.svg)
+- [Monochrome Apocryphal Archive mark](assets/icons/hermorah-spellbook-monochrome.svg)
+- [Favicon](assets/icons/hermorah-favicon.svg)
+- [Icon sheet preview](assets/icons/icon-sheet.png)
+
+The recommended TUI fallback is a text mark such as `✦ hermorah`; the desktop can
+use the selected SVG at small and large sizes. The **Apocryphal Archive** is the
+selected primary mark; the other concepts remain alternatives. The icon artwork
+uses literal daedric imagery, but the assistant does not adopt Hermaeus Mora's
+personality or dialogue. The final release should test the selected mark at
+16 px and in light/dark themes.
+
+## 9. Implementation plan
+
+| Milestone | Deliverable and exit criteria |
+|---|---|
+| **M0 — scaffold** | Create the Cargo package, CLI parser, YAML validation, workspace resolver, and state-directory bootstrap. Test all three requested invocation forms and the reserved `desktop` path case. |
+| **M1 — core runtime** | Implement providers, normalized tool calls, the agent loop, Pi-style permission gates and rules, path confinement, and bounded tool execution. Add unit tests for allowed, asked, denied, blocked, and non-interactive operations. |
+| **M2 — TUI and sessions** | Implement the Ratatui interface, streaming events, permission dialogs, interrupts, append-only JSONL sessions, resume, and a session picker. |
+| **M3 — research and diagnostics** | Implement SearXNG search, web fetch, and `hermorah doctor`. Test a JSON-enabled instance and a JSON-disabled 403 response. |
+| **M4 — desktop** | Implement the GPUI shell using the shared runtime. Smoke-test window creation, session selection, streaming, and permission approval. |
+| **M5 — v1 polish** | Add themes, documentation, error reporting, release binaries, and end-to-end tests. Require `cargo fmt --check`, `cargo clippy --all-targets`, and `cargo test` before release. |
+
+Later iterations can add skills, MCP, hooks, SSH execution, compaction, OAuth,
+background bash tasks, and subagents without changing the CLI contract.
+
+## 10. Research references
+
+- Pi: [official site](https://pi.dev/) and [source repository](https://github.com/earendil-works/pi), including its [`tool_call` permission-gate API](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#tool-call-events), [`permission-gate.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/permission-gate.ts), [`plan-mode`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/plan-mode/README.md), and security documentation.
+- GPUI: [getting started](https://gpui.rs/get-started) and [repository](https://github.com/zed-industries/gpui).
+- SearXNG: [Search API documentation](https://docs.searxng.org/dev/search_api.html).
+- Skyrim lore: [UESP — Hermaeus Mora](https://en.uesp.net/wiki/Skyrim:Hermaeus_Mora)
+  and [UESP — Apocrypha](https://en.uesp.net/wiki/Skyrim:Apocrypha). UESP describes
+  Hermaeus Mora as the Daedric prince of knowledge and Apocrypha as an endless
+  library containing all forbidden knowledge.
+
+The implementation uses that lore as naming and visual inspiration; it does not
+depend on reproducing any Skyrim dialogue or character behavior.

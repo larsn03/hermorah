@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 220" role="img" aria-labelledby="prism-title prism-desc">
+  <title id="prism-title">Hermorah — Arcane Prism</title>
+  <desc id="prism-desc">A violet faceted crystal with a white H and a gold star, beside the Hermorah wordmark.</desc>
+  <g transform="translate(24 32)">
+    <path d="M64 8 112 36 112 92 64 120 16 92 16 36Z" fill="#291a46"/>
+    <path d="M64 8 112 36 64 60 16 36Z" fill="#7655b5"/>
+    <path d="M16 36 64 60 64 120 16 92Z" fill="#3f2b70"/>
+    <path d="M64 60 112 36 112 92 64 120Z" fill="#20745f"/>
+    <path d="M42 42v48M86 42v48M42 66h44" fill="none" stroke="#f8f5ff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="m116 4 4 10 10 4-10 4-4 10-4-10-10-4 10-4Z" fill="#f2c14e"/>
+  </g>
+  <text x="160" y="112" fill="currentColor" color="#172033" font-family="system-ui, sans-serif" font-size="54" font-weight="700" letter-spacing="-1">hermorah</text>
+  <text x="162" y="148" fill="#527066" color="#527066" font-family="system-ui, sans-serif" font-size="18" letter-spacing="2">AI AGENT HARNESS</text>
+</svg>

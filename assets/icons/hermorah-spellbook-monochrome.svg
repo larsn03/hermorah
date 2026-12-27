@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" role="img" aria-labelledby="archive-mono-title archive-mono-desc" color="#172033">
+  <title id="archive-mono-title">Hermorah monochrome Apocryphal Archive mark</title>
+  <desc id="archive-mono-desc">A single-color open book, many-eyed organism, and tentacles on a transparent background, using currentColor.</desc>
+  <defs>
+    <g id="archive-mono-eye">
+      <circle r="22" fill="none" stroke="currentColor" stroke-width="8"/>
+      <circle r="6" fill="currentColor"/>
+    </g>
+  </defs>
+  <g color="#172033" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M92 292Q176 264 256 306V456Q184 418 92 440ZM420 292Q336 264 256 306V456Q328 418 420 440Z" stroke-width="14"/>
+    <path d="M256 306V456" stroke-width="14"/>
+    <path d="M188 174C130 134 112 76 62 96C28 110 38 152 70 150M324 174C382 134 400 76 450 96C484 110 474 152 442 150M174 230C112 230 82 194 42 214C12 228 22 266 54 260M338 230C400 230 430 266 470 246C500 232 490 194 458 200" stroke-width="14"/>
+    <path d="M256 82C330 76 382 128 386 194C410 244 370 312 318 330C280 378 214 364 184 320C126 314 104 256 126 202C112 140 176 88 256 82Z" stroke-width="14"/>
+    <circle cx="256" cy="210" r="62" stroke-width="14"/>
+    <ellipse cx="256" cy="210" rx="18" ry="48" fill="currentColor" stroke="none"/>
+  </g>
+  <use xlink:href="#archive-mono-eye" transform="translate(150 130) scale(.8)"/>
+  <use xlink:href="#archive-mono-eye" transform="translate(310 95) scale(.65)"/>
+  <use xlink:href="#archive-mono-eye" transform="translate(360 300) scale(.75)"/>
+  <use xlink:href="#archive-mono-eye" transform="translate(200 340) scale(.7)"/>
+  <use xlink:href="#archive-mono-eye" transform="translate(115 210) scale(.75)"/>
+</svg>
