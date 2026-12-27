@@ -64,10 +64,14 @@ Shared AgentRuntime
 A small Cargo package can start with these modules:
 
 - `src/main.rs`: `clap` argument parsing and frontend dispatch.
-- `src/core/`: providers, tools, permissions, sessions, configuration, and the
-  agent loop.
-- `src/tui/`: terminal rendering and key handling.
-- `src/desktop/`: GPUI views, window state, and desktop actions.
+- `src/provider.rs`: provider normalization and streaming response parsing.
+- `src/tools.rs`: bounded file, shell, search, and todo tools.
+- `src/permissions.rs`: workspace confinement and permission rules.
+- `src/session.rs`: append-only JSONL session storage.
+- `src/config.rs`: YAML configuration and validation.
+- `src/runtime.rs`: the shared agent loop.
+- `src/tui.rs`: terminal rendering, cursor editing, and command completion.
+- `src/desktop.rs`: GPUI views, window state, and desktop actions.
 
 The core must not depend on either UI crate. Useful dependencies are `clap`,
 `tokio`, `reqwest`, `serde`, `serde_yaml`, `thiserror`, `uuid`, `ratatui`, `gpui`,
@@ -287,7 +291,7 @@ personality or dialogue. The final release should test the selected mark at
 |---|---|
 | **M0 — scaffold** | Create the Cargo package, CLI parser, YAML validation, workspace resolver, and state-directory bootstrap. Test all three requested invocation forms and the reserved `desktop` path case. |
 | **M1 — core runtime** | Implement providers, normalized tool calls, the agent loop, Pi-style permission gates and rules, path confinement, and bounded tool execution. Add unit tests for allowed, asked, denied, blocked, and non-interactive operations. |
-| **M2 — TUI and sessions** | Implement the Ratatui interface, streaming events, permission dialogs, interrupts, append-only JSONL sessions, resume, and a session picker. |
+| **M2 — TUI and sessions** | Implement the Ratatui interface, streaming events, permission dialogs, interrupts, cursor editing with Ctrl+arrow word jumps, command/model completion, scrolling, append-only JSONL sessions, resume, and a session picker. |
 | **M3 — research and diagnostics** | Implement SearXNG search, web fetch, and `hermorah doctor`. Test a JSON-enabled instance and a JSON-disabled 403 response. |
 | **M4 — desktop** | Implement the GPUI shell using the shared runtime. Smoke-test window creation, session selection, streaming, and permission approval. |
 | **M5 — v1 polish** | Add themes, documentation, error reporting, release binaries, and end-to-end tests. Require `cargo fmt --check`, `cargo clippy --all-targets`, and `cargo test` before release. |

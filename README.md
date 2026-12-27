@@ -37,6 +37,36 @@ cargo run --features desktop -- desktop
 `desktop` is a reserved command. Use `./desktop` when the project directory is
 named `desktop`.
 
+### Make targets
+
+The [`Makefile`](Makefile) provides the same commands without typing Cargo
+arguments:
+
+```bash
+make run          # terminal chat
+make run-project  # chat rooted at the current directory
+make desktop      # native desktop UI
+make build        # debug build
+make release      # optimized build
+make check        # formatting, Clippy, tests, and desktop checks
+```
+
+Use `make build-desktop`, `make release-desktop`, `make doctor`, `make test`,
+`make fmt`, `make clean`, or `make install` for the other common tasks.
+
+### Terminal editing and completion
+
+The composer has a real cursor and supports:
+
+- **Tab / Shift+Tab**: cycle command completions; `/model ` also completes models.
+- **Ctrl+Left / Ctrl+Right**: move to the previous or next word.
+- **Left / Right / Home / End**: move by character or line.
+- **Backspace / Delete**: delete before or at the cursor.
+- **Ctrl+A / Ctrl+E**: jump to the start or end.
+- **Ctrl+W / Ctrl+U / Ctrl+K**: delete the previous word, text before the cursor,
+  or text after the cursor.
+- **Esc**: interrupt a running turn; **Ctrl+C**: quit.
+
 ## Configuration
 
 Hermorah reads `~/.hermorah/config.yaml` and, for a project session,
@@ -76,8 +106,10 @@ sidebar to resume a saved conversation.
 ## Development
 
 ```bash
+make check
+# or run the individual Cargo commands:
 cargo fmt --check
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo test
 cargo check --features desktop --all-targets
 ```

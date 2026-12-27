@@ -10,6 +10,7 @@ use crossterm::{
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout},
+    style::{Color, Style},
     widgets::{Block, Borders, Paragraph, Wrap},
     Terminal,
 };
@@ -17,6 +18,7 @@ use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthStr;
 
 pub async fn run(
     config: Config,
@@ -42,6 +44,9 @@ struct UiState {
     picker_index: usize,
     running: bool,
     status: String,
+    cursor: usize,
+    completion_prefix: Option<String>,
+    assistant_active: bool,
 }
 
 impl UiState {
@@ -54,16 +59,131 @@ impl UiState {
             picker_index: 0,
             running: false,
             status: "Ready. Type a message, or /help for commands.".into(),
+            cursor: 0,
+            completion_prefix: None,
+            assistant_active: false,
         }
     }
 
     fn append(&mut self, text: &str) {
+        self.assistant_active = false;
         self.transcript.push_str(text);
+        self.trim_transcript();
+    }
+
+    fn append_delta(&mut self, text: &str) {
+        if !self.assistant_active {
+            self.transcript.push_str("\nAssistant: ");
+            self.assistant_active = true;
+        }
+        self.transcript.push_str(text);
+        self.trim_transcript();
+    }
+
+    fn trim_transcript(&mut self) {
         let count = self.transcript.chars().count();
         if count > 60_000 {
             self.transcript = self.transcript.chars().skip(count - 40_000).collect();
         }
     }
+}
+
+const COMMAND_COMPLETIONS: &[&str] = &[
+    "/help",
+    "/new",
+    "/resume",
+    "/workspace",
+    "/permissions",
+    "/model",
+    "/compact",
+    "/doctor",
+    "/quit",
+];
+
+fn previous_word_boundary(input: &str, cursor: usize) -> usize {
+    let mut cursor = cursor.min(input.len());
+    while cursor > 0 {
+        let character = input[..cursor].chars().next_back().unwrap();
+        if !character.is_whitespace() {
+            break;
+        }
+        cursor -= character.len_utf8();
+    }
+    while cursor > 0 {
+        let character = input[..cursor].chars().next_back().unwrap();
+        if character.is_whitespace() {
+            break;
+        }
+        cursor -= character.len_utf8();
+    }
+    cursor
+}
+
+fn next_word_boundary(input: &str, cursor: usize) -> usize {
+    let mut cursor = cursor.min(input.len());
+    while cursor < input.len() {
+        let character = input[cursor..].chars().next().unwrap();
+        if character.is_whitespace() {
+            break;
+        }
+        cursor += character.len_utf8();
+    }
+    while cursor < input.len() {
+        let character = input[cursor..].chars().next().unwrap();
+        if !character.is_whitespace() {
+            break;
+        }
+        cursor += character.len_utf8();
+    }
+    cursor
+}
+
+fn completion_candidates(input: &str, config: &Config) -> Vec<String> {
+    if !input.starts_with('/') {
+        return Vec::new();
+    }
+    if let Some((command, argument)) = input.split_once(' ') {
+        if command != "/model" {
+            return Vec::new();
+        }
+        let argument = argument.trim_start();
+        return config
+            .available_models()
+            .into_iter()
+            .filter(|model| model.starts_with(argument))
+            .map(|model| format!("/model {model}"))
+            .collect();
+    }
+    COMMAND_COMPLETIONS
+        .iter()
+        .filter(|command| command.starts_with(input))
+        .map(|command| (*command).to_string())
+        .collect()
+}
+
+fn apply_completion(state: &mut UiState, config: &Config, forward: bool) {
+    let prefix = state
+        .completion_prefix
+        .clone()
+        .unwrap_or_else(|| state.input.clone());
+    let candidates = completion_candidates(&prefix, config);
+    if candidates.is_empty() {
+        state.status = "No command or model completions for this input.".into();
+        return;
+    }
+    let current = candidates
+        .iter()
+        .position(|candidate| candidate == &state.input);
+    let index = match current {
+        Some(index) if forward => (index + 1) % candidates.len(),
+        Some(index) => (index + candidates.len() - 1) % candidates.len(),
+        None if forward => 0,
+        None => candidates.len() - 1,
+    };
+    state.input = candidates[index].clone();
+    state.cursor = state.input.len();
+    state.completion_prefix = Some(prefix);
+    state.status = format!("Completion: {}", state.input);
 }
 
 async fn event_loop(
@@ -105,7 +225,7 @@ async fn event_loop(
             input = input_rx.recv() => {
                 let Some(input) = input else { break; };
                 if let InputEvent::Key(key) = input {
-                    if key.kind != KeyEventKind::Press {
+                    if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                         continue;
                     }
                     if key.code == KeyCode::Char('c')
@@ -142,6 +262,36 @@ async fn event_loop(
                         draw(terminal, &state, &config, runtime.workspace())?;
                         continue;
                     }
+                    if key.modifiers.contains(KeyModifiers::CONTROL) {
+                        match key.code {
+                            KeyCode::Left => {
+                                state.cursor = previous_word_boundary(&state.input, state.cursor);
+                            }
+                            KeyCode::Right => {
+                                state.cursor = next_word_boundary(&state.input, state.cursor);
+                            }
+                            KeyCode::Char('a') => state.cursor = 0,
+                            KeyCode::Char('e') => state.cursor = state.input.len(),
+                            KeyCode::Char('w') => {
+                                let start = previous_word_boundary(&state.input, state.cursor);
+                                state.input.replace_range(start..state.cursor, "");
+                                state.cursor = start;
+                                state.completion_prefix = None;
+                            }
+                            KeyCode::Char('u') => {
+                                state.input.replace_range(..state.cursor, "");
+                                state.cursor = 0;
+                                state.completion_prefix = None;
+                            }
+                            KeyCode::Char('k') => {
+                                state.input.replace_range(state.cursor.., "");
+                                state.completion_prefix = None;
+                            }
+                            _ => {}
+                        }
+                        draw(terminal, &state, &config, runtime.workspace())?;
+                        continue;
+                    }
                     match key.code {
                         KeyCode::Esc => {
                             if state.running {
@@ -155,6 +305,8 @@ async fn event_loop(
                             }
                             let input = state.input.clone();
                             state.input.clear();
+                            state.cursor = 0;
+                            state.completion_prefix = None;
                             if input.starts_with('/') {
                                 if input == "/quit" {
                                     break;
@@ -179,10 +331,40 @@ async fn event_loop(
                                 });
                             }
                         }
-                        KeyCode::Backspace => {
-                            state.input.pop();
+                        KeyCode::Left => {
+                            if let Some(character) = state.input[..state.cursor].chars().next_back() {
+                                state.cursor -= character.len_utf8();
+                            }
                         }
-                        KeyCode::Char(character) => state.input.push(character),
+                        KeyCode::Right => {
+                            if let Some(character) = state.input[state.cursor..].chars().next() {
+                                state.cursor += character.len_utf8();
+                            }
+                        }
+                        KeyCode::Home => state.cursor = 0,
+                        KeyCode::End => state.cursor = state.input.len(),
+                        KeyCode::Backspace => {
+                            if let Some(character) = state.input[..state.cursor].chars().next_back() {
+                                let start = state.cursor - character.len_utf8();
+                                state.input.replace_range(start..state.cursor, "");
+                                state.cursor = start;
+                                state.completion_prefix = None;
+                            }
+                        }
+                        KeyCode::Delete => {
+                            if let Some(character) = state.input[state.cursor..].chars().next() {
+                                let end = state.cursor + character.len_utf8();
+                                state.input.replace_range(state.cursor..end, "");
+                                state.completion_prefix = None;
+                            }
+                        }
+                        KeyCode::Tab => apply_completion(&mut state, &config, true),
+                        KeyCode::BackTab => apply_completion(&mut state, &config, false),
+                        KeyCode::Char(character) => {
+                            state.input.insert(state.cursor, character);
+                            state.cursor += character.len_utf8();
+                            state.completion_prefix = None;
+                        }
                         _ => {}
                     }
                 }
@@ -200,7 +382,7 @@ async fn event_loop(
 
 fn handle_event(event: Event, state: &mut UiState) {
     match event {
-        Event::MessageDelta { text } => state.append(&text),
+        Event::MessageDelta { text } => state.append_delta(&text),
         Event::ToolStarted { call } => {
             state.append(&format!("\n[tool] {} {}\n", call.name, call.arguments));
         }
@@ -268,7 +450,9 @@ async fn handle_command(
             state.append(
                 "Commands: /new /resume /workspace /permissions /model /compact /help /doctor /quit\n\
 /workspace PATH selects a project workspace; /workspace general returns to general chat.\n\
-Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn.\n",
+Editing: arrows, Home/End, Backspace/Delete, Ctrl+←/→ words, Ctrl+A/E line, Ctrl+W/U/K delete.\n\
+Completion: Tab or Shift+Tab completes commands and /model values.\n\
+Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+C quits.\n",
             );
         }
         "/new" => {
@@ -438,7 +622,8 @@ fn draw(
             .constraints([
                 Constraint::Length(3),
                 Constraint::Min(3),
-                Constraint::Length(3),
+                Constraint::Length(4),
+                Constraint::Length(2),
                 Constraint::Length(2),
             ])
             .split(frame.area());
@@ -447,7 +632,9 @@ fn draw(
             .unwrap_or_else(|| "general chat".into());
         let header = format!("✦ hermorah  |  {}  |  {}", config.model, workspace_text);
         frame.render_widget(
-            Paragraph::new(header).block(Block::default().borders(Borders::ALL).title("Hermorah")),
+            Paragraph::new(header)
+                .style(Style::default().fg(Color::Cyan))
+                .block(Block::default().borders(Borders::ALL).title("Hermorah")),
             chunks[0],
         );
         let body = if let Some(sessions) = &state.picker {
@@ -476,25 +663,111 @@ fn draw(
         } else {
             state.transcript.clone()
         };
+        let visible_lines = chunks[1].height.saturating_sub(2) as usize;
+        let scroll = body
+            .lines()
+            .count()
+            .saturating_sub(visible_lines)
+            .min(u16::MAX as usize) as u16;
         frame.render_widget(
             Paragraph::new(body)
                 .block(Block::default().borders(Borders::ALL).title("Conversation"))
-                .wrap(Wrap { trim: false }),
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
             chunks[1],
         );
-        let composer = if state.pending.is_some() {
-            "Permission: [1] once  [2] always  [3] deny".into()
+        let (composer, composer_color) = if state.pending.is_some() {
+            (
+                "Permission: [1] once  [2] always  [3] deny".into(),
+                Color::Yellow,
+            )
         } else if state.picker.is_some() {
-            "Session picker: ↑/↓ select, Enter resume, Esc cancel".into()
+            (
+                "Session picker: ↑/↓ select, Enter resume, Esc cancel".into(),
+                Color::Magenta,
+            )
         } else {
-            format!("> {}", state.input)
+            (format!("> {}", state.input), Color::Green)
         };
         frame.render_widget(
             Paragraph::new(composer)
+                .style(Style::default().fg(composer_color))
                 .block(Block::default().borders(Borders::ALL).title("Composer")),
             chunks[2],
         );
-        frame.render_widget(Paragraph::new(state.status.clone()), chunks[3]);
+        if state.pending.is_none() && state.picker.is_none() {
+            let text_width = chunks[2].width.saturating_sub(4).max(1) as usize;
+            let cursor_width = UnicodeWidthStr::width(&state.input[..state.cursor]);
+            let row = cursor_width / text_width;
+            let column = 2 + cursor_width % text_width;
+            if row < chunks[2].height.saturating_sub(2) as usize {
+                frame.set_cursor_position((
+                    chunks[2].x + 1 + column as u16,
+                    chunks[2].y + 1 + row as u16,
+                ));
+            }
+        }
+        let completion = if state.pending.is_some() || state.picker.is_some() {
+            String::new()
+        } else {
+            let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
+            let candidates = completion_candidates(prefix, config);
+            if candidates.is_empty() {
+                "Tab completes commands · Ctrl+←/→ moves by word".into()
+            } else {
+                format!("Tab / Shift+Tab: {}", candidates.join("  "))
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(completion).style(Style::default().fg(Color::DarkGray)),
+            chunks[3],
+        );
+        let footer = format!(
+            "{}\nEnter send · Tab complete · Ctrl+←/→ word · Ctrl+C quit",
+            state.status
+        );
+        frame.render_widget(
+            Paragraph::new(footer).style(Style::default().fg(Color::DarkGray)),
+            chunks[4],
+        );
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_boundaries_handle_spaces_and_unicode() {
+        assert_eq!(next_word_boundary("one two three", 0), 4);
+        assert_eq!(next_word_boundary("one two three", 3), 4);
+        assert_eq!(next_word_boundary("one two three", 4), 8);
+        assert_eq!(previous_word_boundary("one two three", 13), 8);
+        assert_eq!(next_word_boundary("α β", 0), 3);
+        assert_eq!(next_word_boundary("α β", 2), 3);
+        assert_eq!(previous_word_boundary("α β", 5), 3);
+    }
+
+    #[test]
+    fn tab_cycles_command_completions() {
+        let config = Config::default();
+        let mut state = UiState::new();
+        state.input = "/".into();
+        apply_completion(&mut state, &config, true);
+        assert_eq!(state.input, "/help");
+        apply_completion(&mut state, &config, true);
+        assert_eq!(state.input, "/new");
+        apply_completion(&mut state, &config, false);
+        assert_eq!(state.input, "/help");
+    }
+
+    #[test]
+    fn tab_completes_model_names() {
+        let config = Config::default();
+        let mut state = UiState::new();
+        state.input = "/model ".into();
+        apply_completion(&mut state, &config, true);
+        assert_eq!(state.input, "/model echo/demo");
+    }
 }
