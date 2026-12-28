@@ -1,4 +1,5 @@
-use crate::config::Config;
+use crate::config::{Config, UiTheme};
+use crate::presentation::{Transcript, TranscriptEntry};
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 use crate::session::{SessionStore, SessionSummary};
 use crate::types::{Event, PermissionRequest, PermissionResponse};
@@ -10,8 +11,9 @@ use crossterm::{
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout},
-    style::{Color, Style},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
     Terminal,
 };
 use std::io::{self, Stdout};
@@ -37,7 +39,7 @@ pub async fn run(
 }
 
 struct UiState {
-    transcript: String,
+    transcript: Transcript,
     input: String,
     pending: Option<PermissionRequest>,
     picker: Option<Vec<SessionSummary>>,
@@ -46,13 +48,12 @@ struct UiState {
     status: String,
     cursor: usize,
     completion_prefix: Option<String>,
-    assistant_active: bool,
 }
 
 impl UiState {
     fn new() -> Self {
         Self {
-            transcript: String::new(),
+            transcript: Transcript::new(),
             input: String::new(),
             pending: None,
             picker: None,
@@ -61,30 +62,11 @@ impl UiState {
             status: "Ready. Type a message, or /help for commands.".into(),
             cursor: 0,
             completion_prefix: None,
-            assistant_active: false,
         }
     }
 
     fn append(&mut self, text: &str) {
-        self.assistant_active = false;
-        self.transcript.push_str(text);
-        self.trim_transcript();
-    }
-
-    fn append_delta(&mut self, text: &str) {
-        if !self.assistant_active {
-            self.transcript.push_str("\nAssistant: ");
-            self.assistant_active = true;
-        }
-        self.transcript.push_str(text);
-        self.trim_transcript();
-    }
-
-    fn trim_transcript(&mut self) {
-        let count = self.transcript.chars().count();
-        if count > 60_000 {
-            self.transcript = self.transcript.chars().skip(count - 40_000).collect();
-        }
+        self.transcript.notice(text);
     }
 }
 
@@ -217,7 +199,6 @@ async fn event_loop(
     } else {
         state.append("General chat: use /workspace PATH to enable project tools.\n");
     }
-    state.append("\n");
     draw(terminal, &state, &config, runtime.workspace())?;
 
     loop {
@@ -321,7 +302,7 @@ async fn event_loop(
                                     events_tx.clone(),
                                 ).await?;
                             } else {
-                                state.append(&format!("You: {input}\n"));
+                                state.transcript.user(input.clone());
                                 state.running = true;
                                 state.status = "Agent turn running… Esc interrupts.".into();
                                 let task_runtime = runtime.clone();
@@ -382,37 +363,21 @@ async fn event_loop(
 
 fn handle_event(event: Event, state: &mut UiState) {
     match event {
-        Event::MessageDelta { text } => state.append_delta(&text),
-        Event::ToolStarted { call } => {
-            state.append(&format!("\n[tool] {} {}\n", call.name, call.arguments));
-        }
-        Event::ToolFinished { result } => {
-            state.append(&format!(
-                "[tool result: {}] {}\n",
-                if result.success {
-                    "ok"
-                } else {
-                    "blocked/error"
-                },
-                result.content
-            ));
-            if let Some(diff) = result.diff {
-                state.append(&format!("{diff}\n"));
-            }
-        }
+        Event::MessageDelta { text } => state.transcript.assistant_delta(&text),
+        Event::ToolStarted { call } => state.transcript.tool_started(&call),
+        Event::ToolFinished { result } => state.transcript.tool_finished(&result),
         Event::PermissionRequested { request } => {
             state.pending = Some(request.clone());
             state.status = format!(
                 "Permission: {} — [1] once  [2] always  [3] deny",
                 request.call.name
             );
-            state.append(&format!(
-                "\nPermission requested: {} ({})\n",
-                request.call.name, request.reason
-            ));
+            state.transcript.permission(request);
         }
         Event::PermissionChanged { rule } => {
-            state.append(&format!("Permission rule added: {rule}\n"));
+            state
+                .transcript
+                .notice(format!("Permission rule added: {rule}"));
         }
         Event::TurnFinished { cancelled } => {
             state.running = false;
@@ -422,13 +387,13 @@ fn handle_event(event: Event, state: &mut UiState) {
                 "Turn finished."
             }
             .into();
-            state.append("\n");
+            state.transcript.finish();
         }
         Event::Error { message } => {
-            state.append(&format!("Error: {message}\n"));
+            state.transcript.error(message);
             state.status = "Error; ready for another message.".into();
         }
-        Event::Info { message } => state.append(&format!("{message}\n")),
+        Event::Info { message } => state.transcript.notice(message),
     }
 }
 
@@ -610,6 +575,209 @@ fn handle_picker_key(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct TerminalPalette {
+    background: Color,
+    surface: Color,
+    surface_alt: Color,
+    border: Color,
+    text: Color,
+    muted: Color,
+    accent: Color,
+    danger: Color,
+    warning: Color,
+    success: Color,
+    user: Color,
+}
+
+fn terminal_palette(theme: UiTheme) -> TerminalPalette {
+    match theme {
+        UiTheme::Dark => TerminalPalette {
+            background: Color::Rgb(9, 14, 25),
+            surface: Color::Rgb(17, 24, 39),
+            surface_alt: Color::Rgb(30, 41, 59),
+            border: Color::Rgb(51, 65, 85),
+            text: Color::Rgb(226, 232, 240),
+            muted: Color::Rgb(148, 163, 184),
+            accent: Color::Rgb(34, 211, 238),
+            danger: Color::Rgb(248, 113, 113),
+            warning: Color::Rgb(251, 191, 36),
+            success: Color::Rgb(52, 211, 153),
+            user: Color::Rgb(129, 140, 248),
+        },
+        UiTheme::Light => TerminalPalette {
+            background: Color::Rgb(248, 250, 252),
+            surface: Color::Rgb(255, 255, 255),
+            surface_alt: Color::Rgb(241, 245, 249),
+            border: Color::Rgb(203, 213, 225),
+            text: Color::Rgb(15, 23, 42),
+            muted: Color::Rgb(100, 116, 139),
+            accent: Color::Rgb(15, 118, 110),
+            danger: Color::Rgb(185, 28, 28),
+            warning: Color::Rgb(180, 83, 9),
+            success: Color::Rgb(21, 128, 61),
+            user: Color::Rgb(29, 78, 216),
+        },
+    }
+}
+
+fn push_entry(
+    lines: &mut Vec<Line<'static>>,
+    label: &str,
+    text: &str,
+    label_color: Color,
+    text_color: Color,
+) {
+    let text = text.trim_end_matches('\n');
+    if text.is_empty() {
+        lines.push(Line::from(vec![Span::styled(
+            label.to_string(),
+            Style::default().fg(label_color),
+        )]));
+    } else {
+        for (index, part) in text.split('\n').enumerate() {
+            let mut spans = Vec::new();
+            if index == 0 {
+                spans.push(Span::styled(
+                    format!("{label}  "),
+                    Style::default()
+                        .fg(label_color)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                spans.push(Span::styled(
+                    "  ".to_string(),
+                    Style::default().fg(label_color),
+                ));
+            }
+            spans.push(Span::styled(
+                part.to_string(),
+                Style::default().fg(text_color),
+            ));
+            lines.push(Line::from(spans));
+        }
+    }
+    lines.push(Line::default());
+}
+
+fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>, usize) {
+    let mut lines = Vec::new();
+    if state.transcript.is_empty() {
+        push_entry(
+            &mut lines,
+            "welcome",
+            "Start a conversation. Project tools become available after selecting a workspace.",
+            palette.accent,
+            palette.muted,
+        );
+    } else {
+        for entry in state.transcript.entries() {
+            match entry {
+                TranscriptEntry::User { text } => {
+                    push_entry(&mut lines, "you", text, palette.user, palette.text);
+                }
+                TranscriptEntry::Assistant { text } => {
+                    push_entry(&mut lines, "hermorah", text, palette.accent, palette.text);
+                }
+                TranscriptEntry::Tool {
+                    name,
+                    arguments,
+                    result,
+                    ..
+                } => {
+                    push_entry(
+                        &mut lines,
+                        &format!("tool · {name}"),
+                        arguments,
+                        palette.muted,
+                        palette.muted,
+                    );
+                    if let Some(result) = result {
+                        push_entry(
+                            &mut lines,
+                            if result.success {
+                                "result · ok"
+                            } else {
+                                "result · error"
+                            },
+                            &result.content,
+                            if result.success {
+                                palette.success
+                            } else {
+                                palette.danger
+                            },
+                            palette.text,
+                        );
+                        if let Some(diff) = &result.diff {
+                            push_entry(&mut lines, "diff", diff, palette.muted, palette.muted);
+                        }
+                    }
+                }
+                TranscriptEntry::Permission { request } => {
+                    push_entry(
+                        &mut lines,
+                        "permission required",
+                        &format!("{} · {}", request.call.name, request.reason),
+                        palette.warning,
+                        palette.warning,
+                    );
+                    if let Some(preview) = &request.preview {
+                        push_entry(&mut lines, "preview", preview, palette.muted, palette.muted);
+                    }
+                }
+                TranscriptEntry::Notice { text } => {
+                    push_entry(&mut lines, "", text, palette.muted, palette.muted);
+                }
+                TranscriptEntry::Error { text } => {
+                    push_entry(&mut lines, "error", text, palette.danger, palette.danger);
+                }
+            }
+        }
+    }
+    let line_count = lines.len();
+    (Text::from(lines), line_count)
+}
+
+fn picker_text(
+    sessions: &[SessionSummary],
+    selected: usize,
+    palette: TerminalPalette,
+) -> (Text<'static>, usize) {
+    let mut lines = vec![
+        Line::from(vec![Span::styled(
+            "Resume a session".to_string(),
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::default(),
+    ];
+    for (index, session) in sessions.iter().enumerate() {
+        let selected = index == selected;
+        let style = Style::default().fg(if selected {
+            palette.accent
+        } else {
+            palette.text
+        });
+        let workspace = session
+            .workspace
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "general chat".into());
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "› " } else { "  " }.to_string(), style),
+            Span::styled(session.session_id.clone(), style),
+            Span::styled(
+                format!("  {}", session.created_at),
+                Style::default().fg(palette.muted),
+            ),
+            Span::styled(format!("  {workspace}"), Style::default().fg(palette.muted)),
+        ]));
+    }
+    let line_count = lines.len();
+    (Text::from(lines), line_count)
+}
+
 fn draw(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     state: &UiState,
@@ -617,6 +785,11 @@ fn draw(
     workspace: Option<&PathBuf>,
 ) -> io::Result<()> {
     terminal.draw(|frame| {
+        let palette = terminal_palette(config.ui.theme);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(palette.background)),
+            frame.area(),
+        );
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
@@ -630,69 +803,92 @@ fn draw(
         let workspace_text = workspace
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "general chat".into());
-        let header = format!("✦ hermorah  |  {}  |  {}", config.model, workspace_text);
+        let header = Text::from(Line::from(vec![
+            Span::styled(
+                "hermorah".to_string(),
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  /  {}", config.model),
+                Style::default().fg(palette.text),
+            ),
+            Span::styled(
+                format!("  ·  {workspace_text}"),
+                Style::default().fg(palette.muted),
+            ),
+        ]));
         frame.render_widget(
             Paragraph::new(header)
-                .style(Style::default().fg(Color::Cyan))
-                .block(Block::default().borders(Borders::ALL).title("Hermorah")),
+                .style(Style::default().fg(palette.text).bg(palette.surface))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(palette.border))
+                        .style(Style::default().bg(palette.surface)),
+                ),
             chunks[0],
         );
-        let body = if let Some(sessions) = &state.picker {
-            let mut lines = String::from("Resume a session:\n\n");
-            for (index, session) in sessions.iter().enumerate() {
-                let marker = if index == state.picker_index {
-                    ">"
-                } else {
-                    " "
-                };
-                lines.push_str(&format!(
-                    "{marker} {}  {}  {}\n",
-                    session.session_id,
-                    session.created_at,
-                    session
-                        .workspace
-                        .as_ref()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "general chat".into())
-                ));
-            }
-            lines
-        } else if state.transcript.is_empty() {
-            "Start a conversation. Project tools become available after selecting a workspace."
-                .into()
+        let (body, line_count) = if let Some(sessions) = &state.picker {
+            picker_text(sessions, state.picker_index, palette)
         } else {
-            state.transcript.clone()
+            transcript_text(state, palette)
         };
         let visible_lines = chunks[1].height.saturating_sub(2) as usize;
-        let scroll = body
-            .lines()
-            .count()
+        let scroll = line_count
             .saturating_sub(visible_lines)
             .min(u16::MAX as usize) as u16;
         frame.render_widget(
             Paragraph::new(body)
-                .block(Block::default().borders(Borders::ALL).title("Conversation"))
+                .style(Style::default().fg(palette.text).bg(palette.surface))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(palette.border))
+                        .title("Conversation")
+                        .style(Style::default().bg(palette.surface)),
+                )
                 .wrap(Wrap { trim: false })
                 .scroll((scroll, 0)),
             chunks[1],
         );
-        let (composer, composer_color) = if state.pending.is_some() {
+        let (composer, composer_color, border_color, title) = if state.pending.is_some() {
             (
                 "Permission: [1] once  [2] always  [3] deny".into(),
-                Color::Yellow,
+                palette.warning,
+                palette.warning,
+                "Permission",
             )
         } else if state.picker.is_some() {
             (
                 "Session picker: ↑/↓ select, Enter resume, Esc cancel".into(),
-                Color::Magenta,
+                palette.accent,
+                palette.accent,
+                "Sessions",
             )
         } else {
-            (format!("> {}", state.input), Color::Green)
+            (
+                format!("> {}", state.input),
+                palette.text,
+                palette.accent,
+                "Message",
+            )
         };
         frame.render_widget(
             Paragraph::new(composer)
-                .style(Style::default().fg(composer_color))
-                .block(Block::default().borders(Borders::ALL).title("Composer")),
+                .style(Style::default().fg(composer_color).bg(palette.surface_alt))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(border_color))
+                        .title(title)
+                        .style(Style::default().bg(palette.surface_alt)),
+                )
+                .wrap(Wrap { trim: false }),
             chunks[2],
         );
         if state.pending.is_none() && state.picker.is_none() {
@@ -713,23 +909,35 @@ fn draw(
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
             if candidates.is_empty() {
-                "Tab completes commands · Ctrl+←/→ moves by word".into()
+                "Tab completes commands  ·  Ctrl+←/→ moves by word".into()
             } else {
-                format!("Tab / Shift+Tab: {}", candidates.join("  "))
+                format!("Tab / Shift+Tab:  {}", candidates.join("  "))
             }
         };
         frame.render_widget(
-            Paragraph::new(completion).style(Style::default().fg(Color::DarkGray)),
+            Paragraph::new(completion).style(Style::default().fg(palette.muted)),
             chunks[3],
         );
-        let footer = format!(
-            "{}\nEnter send · Tab complete · Ctrl+←/→ word · Ctrl+C quit",
-            state.status
-        );
-        frame.render_widget(
-            Paragraph::new(footer).style(Style::default().fg(Color::DarkGray)),
-            chunks[4],
-        );
+        let status_color = if state.pending.is_some() {
+            palette.warning
+        } else if state.status.contains("Error") {
+            palette.danger
+        } else if state.running {
+            palette.accent
+        } else {
+            palette.success
+        };
+        let footer = Text::from(vec![
+            Line::from(vec![Span::styled(
+                format!("● {}", state.status),
+                Style::default().fg(status_color),
+            )]),
+            Line::from(vec![Span::styled(
+                "Enter send  ·  Tab complete  ·  Ctrl+←/→ word  ·  Ctrl+C quit".to_string(),
+                Style::default().fg(palette.muted),
+            )]),
+        ]);
+        frame.render_widget(Paragraph::new(footer), chunks[4]);
     })?;
     Ok(())
 }

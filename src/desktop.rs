@@ -3,6 +3,10 @@ use crate::session::SessionStore;
 use std::path::PathBuf;
 
 #[cfg(feature = "desktop")]
+use crate::config::UiTheme;
+#[cfg(feature = "desktop")]
+use crate::presentation::{Transcript, TranscriptEntry};
+#[cfg(feature = "desktop")]
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 #[cfg(feature = "desktop")]
 use crate::session::SessionSummary;
@@ -17,8 +21,8 @@ use tokio::sync::mpsc;
 use gpui::prelude::*;
 #[cfg(feature = "desktop")]
 use gpui::{
-    div, px, rgb, size, App, Bounds, ClickEvent, Context, FocusHandle, IntoElement, Render, Task,
-    Window, WindowBounds, WindowOptions,
+    div, px, rgb, size, App, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
+    Render, Rgba, Task, Window, WindowBounds, WindowOptions,
 };
 #[cfg(feature = "desktop")]
 use gpui_platform::application;
@@ -57,7 +61,7 @@ pub async fn run(
     let driver = Arc::new(driver);
 
     application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -89,6 +93,60 @@ pub async fn run(
 }
 
 #[cfg(feature = "desktop")]
+#[derive(Clone, Copy)]
+struct DesktopPalette {
+    canvas: Rgba,
+    sidebar: Rgba,
+    surface: Rgba,
+    surface_alt: Rgba,
+    border: Rgba,
+    text: Rgba,
+    muted: Rgba,
+    accent: Rgba,
+    accent_text: Rgba,
+    user: Rgba,
+    danger: Rgba,
+    warning: Rgba,
+    success: Rgba,
+}
+
+#[cfg(feature = "desktop")]
+fn desktop_palette(theme: UiTheme) -> DesktopPalette {
+    match theme {
+        UiTheme::Dark => DesktopPalette {
+            canvas: rgb(0x0f172a),
+            sidebar: rgb(0x111827),
+            surface: rgb(0x1e293b),
+            surface_alt: rgb(0x172033),
+            border: rgb(0x334155),
+            text: rgb(0xf8fafc),
+            muted: rgb(0x94a3b8),
+            accent: rgb(0x22d3ee),
+            accent_text: rgb(0x0f172a),
+            user: rgb(0x1e3a5f),
+            danger: rgb(0xf87171),
+            warning: rgb(0xfbbf24),
+            success: rgb(0x34d399),
+        },
+        UiTheme::Light => DesktopPalette {
+            canvas: rgb(0xf8fafc),
+            sidebar: rgb(0xf1f5f9),
+            surface: rgb(0xffffff),
+            surface_alt: rgb(0xf8fafc),
+            border: rgb(0xcbd5e1),
+            text: rgb(0x0f172a),
+            muted: rgb(0x64748b),
+            accent: rgb(0x0f766e),
+            accent_text: rgb(0xffffff),
+            user: rgb(0xe0f2fe),
+            danger: rgb(0xb91c1c),
+            warning: rgb(0xb45309),
+            success: rgb(0x15803d),
+        },
+    }
+}
+
+#[cfg(feature = "desktop")]
 struct DesktopView {
     config: Config,
     workspace: Option<PathBuf>,
@@ -98,7 +156,8 @@ struct DesktopView {
     permission_responses: mpsc::UnboundedSender<PermissionResponse>,
     events_tx: mpsc::UnboundedSender<Event>,
     sessions: Vec<SessionSummary>,
-    transcript: String,
+    transcript: Transcript,
+    active_session: String,
     input: String,
     workspace_input: String,
     picking_workspace: bool,
@@ -135,6 +194,7 @@ impl DesktopView {
             }
         });
         let sessions = store.list().unwrap_or_default();
+        let active_session = runtime.session_id().to_string();
         Self {
             config,
             workspace,
@@ -144,7 +204,8 @@ impl DesktopView {
             permission_responses,
             events_tx,
             sessions,
-            transcript: String::from("✦ hermorah — desktop\n\n"),
+            transcript: Transcript::new(),
+            active_session,
             input: String::new(),
             workspace_input: String::new(),
             picking_workspace: false,
@@ -158,49 +219,30 @@ impl DesktopView {
 
     fn handle_event(&mut self, event: Event) {
         match event {
-            Event::MessageDelta { text } => self.transcript.push_str(&text),
-            Event::ToolStarted { call } => {
-                self.transcript
-                    .push_str(&format!("\n[tool] {} {}\n", call.name, call.arguments));
-            }
-            Event::ToolFinished { result } => {
-                self.transcript.push_str(&format!(
-                    "\n[tool result: {}] {}\n",
-                    if result.success {
-                        "ok"
-                    } else {
-                        "blocked/error"
-                    },
-                    result.content
-                ));
-            }
+            Event::MessageDelta { text } => self.transcript.assistant_delta(&text),
+            Event::ToolStarted { call } => self.transcript.tool_started(&call),
+            Event::ToolFinished { result } => self.transcript.tool_finished(&result),
             Event::PermissionRequested { request } => {
                 self.pending = Some(request.clone());
                 self.status = "Permission required".into();
-                self.transcript.push_str(&format!(
-                    "\nPermission requested: {} ({})\n",
-                    request.call.name, request.reason
-                ));
+                self.transcript.permission(request);
             }
             Event::PermissionChanged { rule } => {
                 self.transcript
-                    .push_str(&format!("Permission rule added: {rule}\n"));
+                    .notice(format!("Permission rule added: {rule}"));
             }
             Event::TurnFinished { cancelled } => {
                 self.running = false;
                 self.status = if cancelled { "Interrupted" } else { "Ready" }.into();
+                self.transcript.finish();
                 self.sessions = self.store.list().unwrap_or_default();
             }
             Event::Error { message } => {
                 self.running = false;
-                self.transcript.push_str(&format!("Error: {message}\n"));
+                self.transcript.error(message);
                 self.status = "Error".into();
             }
-            Event::Info { message } => self.transcript.push_str(&message),
-        }
-        if self.transcript.chars().count() > 60_000 {
-            let count = self.transcript.chars().count();
-            self.transcript = self.transcript.chars().skip(count - 40_000).collect();
+            Event::Info { message } => self.transcript.notice(message),
         }
     }
 
@@ -218,7 +260,7 @@ impl DesktopView {
         }
         let input = self.input.clone();
         self.input.clear();
-        self.transcript.push_str(&format!("You: {input}\n"));
+        self.transcript.user(input.clone());
         self.running = true;
         self.status = "Agent turn running…".into();
         let runtime = self.runtime.clone();
@@ -240,11 +282,12 @@ impl DesktopView {
             self.events_tx.clone(),
         ) {
             Ok(runtime) => {
+                self.active_session = runtime.session_id().to_string();
                 self.runtime = Arc::new(runtime);
-                self.transcript = String::from("✦ hermorah — new chat\n\n");
+                self.transcript = Transcript::new();
                 self.status = "New chat ready".into();
             }
-            Err(error) => self.transcript.push_str(&format!("Error: {error}\n")),
+            Err(error) => self.transcript.error(format!("Error: {error}")),
         }
         cx.notify();
     }
@@ -266,16 +309,15 @@ impl DesktopView {
                     self.events_tx.clone(),
                 ) {
                     Ok(runtime) => {
+                        self.active_session = runtime.session_id().to_string();
                         self.runtime = Arc::new(runtime);
-                        self.transcript = format!("✦ hermorah — workspace {}\n\n", path.display());
+                        self.transcript = Transcript::new();
                         self.status = "Workspace selected".into();
                     }
-                    Err(error) => self.transcript.push_str(&format!("Error: {error}\n")),
+                    Err(error) => self.transcript.error(format!("Error: {error}")),
                 }
             }
-            Err(error) => self
-                .transcript
-                .push_str(&format!("Workspace error: {error}\n")),
+            Err(error) => self.transcript.error(format!("Workspace error: {error}")),
         }
         cx.notify();
     }
@@ -284,8 +326,7 @@ impl DesktopView {
         if self.pending.take().is_some() {
             let _ = self.permission_responses.send(response);
             self.status = format!("Permission decision: {response:?}");
-            self.transcript
-                .push_str(&format!("Permission: {response:?}\n"));
+            self.transcript.notice(format!("Permission: {response:?}"));
         }
         cx.notify();
     }
@@ -320,10 +361,13 @@ impl DesktopView {
                 self.config.model = session.model.clone();
                 self.runtime = Arc::new(runtime);
                 self.workspace = self.runtime.workspace().cloned();
-                self.transcript = format!("Resumed session {}.\n\n", session.session_id);
+                self.active_session = session.session_id.clone();
+                self.transcript = Transcript::new();
+                self.transcript
+                    .notice(format!("Resumed session {}.", session.session_id));
                 self.status = "Session resumed".into();
             }
-            Err(error) => self.transcript.push_str(&format!("Error: {error}\n")),
+            Err(error) => self.transcript.error(format!("Error: {error}")),
         }
         cx.notify();
     }
@@ -375,95 +419,243 @@ impl DesktopView {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = desktop_palette(self.config.ui.theme);
         let mut sidebar = div()
-            .w(px(250.0))
+            .w(px(280.0))
             .h_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .bg(rgb(0x17202a))
-            .text_color(rgb(0xe6edf3))
-            .child(div().text_xl().child("✦ hermorah"))
+            .gap_3()
+            .p_4()
+            .bg(palette.sidebar)
+            .text_color(palette.text)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(palette.accent).child("HERMORAH"))
+                    .child(div().text_size(px(20.0)).child("Local agent"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child("One runtime · two interfaces"),
+                    ),
+            )
             .child(
                 div()
                     .id("new-chat")
-                    .p_2()
+                    .p_3()
                     .rounded_md()
-                    .bg(rgb(0x2d3748))
+                    .bg(palette.accent)
+                    .text_color(palette.accent_text)
+                    .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
                     .child("New chat")
                     .on_click(cx.listener(Self::new_chat)),
             )
-            .child(div().text_sm().child("Recent sessions"));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .child("RECENT SESSIONS"),
+            );
         for (index, session) in self.sessions.iter().enumerate() {
+            let selected = session.session_id == self.active_session;
+            let short_id = session.session_id.get(..8).unwrap_or(&session.session_id);
+            let workspace = session
+                .workspace
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "general chat".into());
             sidebar = sidebar.child(
                 div()
                     .id(("session", index))
-                    .p_2()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(if selected {
+                        palette.surface_alt
+                    } else {
+                        palette.surface
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_1()
                     .cursor_pointer()
-                    .child(format!(
-                        "{}  {}",
-                        session.session_id.get(..8).unwrap_or(&session.session_id),
-                        session.created_at
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(div().text_sm().child(short_id.to_string()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(format_session_date(&session.created_at)),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(palette.muted).child(workspace))
                     .on_click(cx.listener(move |this, _, _, cx| this.resume_index(index, cx))),
             );
         }
         sidebar
+    }
+
+    fn render_transcript(&self, palette: DesktopPalette) -> impl IntoElement {
+        let mut conversation = div().flex().flex_col().gap_3();
+        if self.transcript.is_empty() {
+            conversation =
+                conversation.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_6()
+                        .child(
+                            div()
+                                .text_size(px(22.0))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Start a conversation"),
+                        )
+                        .child(div().text_sm().text_color(palette.muted).child(
+                            "Ask a question, or choose a workspace to enable project tools.",
+                        )),
+                );
+        } else {
+            for entry in self.transcript.entries() {
+                conversation = conversation.child(render_transcript_entry(entry, palette));
+            }
+        }
+        conversation
     }
 }
 
 #[cfg(feature = "desktop")]
 impl Render for DesktopView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = desktop_palette(self.config.ui.theme);
         let workspace_label = self
             .workspace
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "general chat".into());
-        let composer = if self.picking_workspace {
-            format!("Workspace path: {}", self.workspace_input)
+        let (composer_label, composer_value, send_label) = if self.picking_workspace {
+            (
+                "WORKSPACE PATH",
+                if self.workspace_input.is_empty() {
+                    "Choose a folder path".into()
+                } else {
+                    self.workspace_input.clone()
+                },
+                "Open workspace",
+            )
         } else if self.pending.is_some() {
-            "Permission: choose once, always, or deny".into()
+            (
+                "PERMISSION",
+                "Permission: choose once, always, or deny".into(),
+                "Send",
+            )
         } else {
-            format!("> {}", self.input)
+            (
+                "MESSAGE",
+                if self.input.is_empty() {
+                    "> Ask Hermorah…".into()
+                } else {
+                    format!("> {}", self.input)
+                },
+                "Send",
+            )
         };
-        let permission = if self.pending.is_some() {
+        let permission = if let Some(request) = &self.pending {
             div()
+                .rounded_lg()
+                .p_3()
+                .border_1()
+                .border_color(palette.warning)
+                .bg(palette.surface_alt)
                 .flex()
-                .flex_row()
+                .flex_col()
                 .gap_2()
-                .p_2()
-                .child(button("Once", cx.listener(Self::once)))
-                .child(button("Always", cx.listener(Self::always)))
-                .child(button("Deny", cx.listener(Self::deny)))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(palette.warning)
+                        .child("Permission required"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(format!("{} · {}", request.call.name, request.reason)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(button("Once", cx.listener(Self::once), palette))
+                        .child(button("Always", cx.listener(Self::always), palette))
+                        .child(button("Deny", cx.listener(Self::deny), palette)),
+                )
                 .into_any()
         } else {
             div().into_any()
+        };
+        let status_color = if self.pending.is_some() {
+            palette.warning
+        } else if self.status == "Error" {
+            palette.danger
+        } else if self.running {
+            palette.accent
+        } else {
+            palette.success
         };
         div()
             .size_full()
             .flex()
             .flex_row()
-            .bg(rgb(0x0d1117))
-            .text_color(rgb(0xe6edf3))
+            .bg(palette.canvas)
+            .text_color(palette.text)
             .child(self.render_sidebar(cx))
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .p_3()
+                    .gap_3()
+                    .p_4()
                     .child(
                         div()
                             .flex()
                             .justify_between()
-                            .child(format!("{}  |  {}", self.config.model, workspace_label))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child("CONVERSATION"),
+                                    )
+                                    .child(div().text_sm().child(format!(
+                                        "{} · {}",
+                                        self.config.model, workspace_label
+                                    ))),
+                            )
                             .child(
                                 div()
                                     .id("choose-workspace")
+                                    .p_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(palette.border)
                                     .cursor_pointer()
                                     .child("Choose workspace")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -481,58 +673,229 @@ impl Render for DesktopView {
                         div()
                             .flex_1()
                             .overflow_hidden()
-                            .p_2()
-                            .bg(rgb(0x161b22))
-                            .child(if self.transcript.is_empty() {
-                                "Start a conversation.".into()
-                            } else {
-                                self.transcript.clone()
-                            }),
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(palette.border)
+                            .bg(palette.surface)
+                            .p_4()
+                            .child(self.render_transcript(palette)),
                     )
                     .child(permission)
                     .child(
                         div()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(palette.accent)
+                            .bg(palette.surface_alt)
+                            .p_3()
                             .flex()
-                            .flex_row()
+                            .flex_col()
                             .gap_2()
                             .child(
                                 div()
-                                    .id("composer")
-                                    .flex_1()
-                                    .track_focus(&self.focus_handle)
-                                    .on_key_down(cx.listener(
-                                        |this, event: &gpui::KeyDownEvent, _, cx| {
-                                            this.on_key(event, cx);
-                                        },
-                                    ))
-                                    .p_2()
-                                    .bg(rgb(0x21262d))
-                                    .child(composer),
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(composer_label),
                             )
-                            .child(button(
-                                if self.picking_workspace {
-                                    "Open workspace"
-                                } else {
-                                    "Send"
-                                },
-                                cx.listener(Self::send),
-                            )),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("composer")
+                                            .flex_1()
+                                            .track_focus(&self.focus_handle)
+                                            .on_key_down(cx.listener(
+                                                |this, event: &gpui::KeyDownEvent, _, cx| {
+                                                    this.on_key(event, cx);
+                                                },
+                                            ))
+                                            .p_3()
+                                            .rounded_md()
+                                            .bg(palette.canvas)
+                                            .text_color(palette.text)
+                                            .child(composer_value),
+                                    )
+                                    .child(button(send_label, cx.listener(Self::send), palette)),
+                            ),
                     )
-                    .child(div().text_sm().child(self.status.clone())),
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(status_color)
+                                    .child(self.status.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child("Enter to send · Esc to interrupt"),
+                            ),
+                    ),
             )
     }
+}
+
+#[cfg(feature = "desktop")]
+fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> impl IntoElement {
+    let mut card = div()
+        .rounded_lg()
+        .p_3()
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.surface_alt);
+    match entry {
+        TranscriptEntry::User { text } => {
+            card = card.bg(palette.user).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(palette.accent).child("YOU"))
+                    .child(div().child(text.clone())),
+            );
+        }
+        TranscriptEntry::Assistant { text } => {
+            card = card.bg(palette.surface).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(palette.accent).child("HERMORAH"))
+                    .child(div().child(text.clone())),
+            );
+        }
+        TranscriptEntry::Tool {
+            name,
+            arguments,
+            result,
+            ..
+        } => {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(format!("TOOL · {name}")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child(arguments.clone()),
+                    ),
+            );
+            if let Some(result) = result {
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if result.success {
+                                    palette.success
+                                } else {
+                                    palette.danger
+                                })
+                                .child(if result.success {
+                                    "RESULT · OK"
+                                } else {
+                                    "RESULT · ERROR"
+                                }),
+                        )
+                        .child(div().text_sm().child(result.content.clone())),
+                );
+                if let Some(diff) = &result.diff {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.muted)
+                            .child(diff.clone()),
+                    );
+                }
+            }
+        }
+        TranscriptEntry::Permission { request } => {
+            card = card.border_color(palette.warning).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.warning)
+                            .child("PERMISSION REQUIRED"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("{} · {}", request.call.name, request.reason)),
+                    ),
+            );
+            if let Some(preview) = &request.preview {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(preview.clone()),
+                );
+            }
+        }
+        TranscriptEntry::Notice { text } => {
+            card = card.bg(palette.canvas).border_color(palette.canvas).child(
+                div()
+                    .text_sm()
+                    .text_color(palette.muted)
+                    .child(text.clone()),
+            );
+        }
+        TranscriptEntry::Error { text } => {
+            card = card.border_color(palette.danger).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(palette.danger).child("ERROR"))
+                    .child(div().text_sm().child(text.clone())),
+            );
+        }
+    }
+    card
+}
+
+#[cfg(feature = "desktop")]
+fn format_session_date(value: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|date| date.format("%b %d · %H:%M").to_string())
+        .unwrap_or_else(|_| value.to_string())
 }
 
 #[cfg(feature = "desktop")]
 fn button(
     label: &str,
     listener: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    palette: DesktopPalette,
 ) -> impl IntoElement {
     div()
         .id(label.to_string())
-        .p_2()
+        .p_3()
         .rounded_md()
-        .bg(rgb(0x2d3748))
+        .bg(palette.accent)
+        .text_color(palette.accent_text)
+        .font_weight(FontWeight::BOLD)
         .cursor_pointer()
         .child(label.to_string())
         .on_click(listener)

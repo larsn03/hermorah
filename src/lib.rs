@@ -3,6 +3,7 @@ pub mod config;
 pub mod desktop;
 pub mod diagnostics;
 pub mod permissions;
+pub mod presentation;
 pub mod provider;
 pub mod runtime;
 pub mod session;
