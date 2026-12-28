@@ -70,9 +70,9 @@ impl ProviderClient {
             });
         }
 
-        let key_env = provider.credential_env();
-        let api_key =
-            std::env::var(&key_env).map_err(|_| ProviderError::MissingKey(key_env.clone()))?;
+        let api_key = provider
+            .api_key()
+            .ok_or_else(|| ProviderError::MissingKey(provider.credential_env()))?;
         let base = provider.base_url.trim_end_matches('/');
         let endpoint = match provider.kind {
             ProviderKind::OpenAI => format!("{base}/chat/completions"),

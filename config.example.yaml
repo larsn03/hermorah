@@ -6,6 +6,7 @@ providers:
   hosted:
     type: openai
     base_url: https://api.example.com/v1
+    # Use api_key: "..." for a literal credential instead.
     api_key_env: EXAMPLE_API_KEY
     models:
       - id: primary

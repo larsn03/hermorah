@@ -71,6 +71,7 @@ impl Config {
             ProviderConfig {
                 kind: ProviderKind::Echo,
                 base_url: String::new(),
+                api_key: String::new(),
                 api_key_env: String::new(),
                 models: vec![ModelConfig {
                     id: "demo".into(),
@@ -171,8 +172,8 @@ impl Config {
                         "provider {name} base_url must use http or https"
                     )));
                 }
-                let key_env = provider.credential_env();
-                if std::env::var(&key_env).is_err() {
+                if provider.api_key().is_none() {
+                    let key_env = provider.credential_env();
                     return Err(ConfigError::MissingApiKey(key_env));
                 }
             }
@@ -316,12 +317,22 @@ pub struct ProviderConfig {
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
     pub api_key_env: String,
     #[serde(default)]
     pub models: Vec<ModelConfig>,
 }
 
 impl ProviderConfig {
+    pub fn api_key(&self) -> Option<String> {
+        if !self.api_key.is_empty() {
+            return Some(self.api_key.clone());
+        }
+        let key_env = self.credential_env();
+        std::env::var(&key_env).ok()
+    }
+
     pub fn credential_env(&self) -> String {
         if !self.api_key_env.is_empty() {
             return self.api_key_env.clone();
@@ -540,6 +551,22 @@ mod tests {
         let config = Config::default();
         config.validate().unwrap();
         assert_eq!(config.model, "echo/demo");
+    }
+
+    #[test]
+    fn direct_api_key_is_supported_without_environment() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "version: 1\nmodel: test/model\nproviders:\n  test:\n    type: openai\n    base_url: http://localhost:8080/v1\n    api_key: direct-key\n    models:\n      - id: model\n",
+        )
+        .unwrap();
+        let config = Config::load(Some(&path), None).unwrap();
+        assert_eq!(
+            config.providers["test"].api_key(),
+            Some("direct-key".to_string())
+        );
     }
 
     #[test]

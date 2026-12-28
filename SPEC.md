@@ -108,7 +108,9 @@ The v1 tool set is intentionally small:
 Providers support streaming and tool calling. The initial providers are an
 OpenAI-compatible `/v1/chat/completions` backend and an Anthropic-style
 `/v1/messages` backend; capability checks prevent unsupported model claims.
-API keys come from environment variables rather than being committed to YAML.
+API keys can be supplied directly with `api_key` or through an environment
+variable named by `api_key_env`. A non-empty direct `api_key` takes precedence;
+environment variables remain preferable for hosted credentials.
 
 Sessions are append-only, versioned JSONL files under the user state directory.
 They record the workspace, model, messages, tool results, and permission changes

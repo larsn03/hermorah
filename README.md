@@ -95,8 +95,11 @@ The precedence is **CLI flags → environment → project configuration → user
 configuration**.
 
 See [`config.example.yaml`](config.example.yaml) for a complete hosted-provider
-example. API keys are read from environment variables, not stored in YAML.
+example. API keys can be stored directly in YAML with `api_key` or read from
+an environment variable named by `api_key_env`.
 Supported provider types are `openai`, `anthropic`, and the offline `echo`.
+Providers accept either a literal `api_key` or an environment-variable name in
+`api_key_env`; a non-empty direct `api_key` takes precedence.
 
 Useful environment overrides include:
 

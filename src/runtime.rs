@@ -440,6 +440,7 @@ mod tests {
             crate::config::ProviderConfig {
                 kind: crate::config::ProviderKind::OpenAI,
                 base_url,
+                api_key: String::new(),
                 api_key_env: key_env.into(),
                 models: vec![crate::config::ModelConfig {
                     id: "model".into(),
