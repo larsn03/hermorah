@@ -91,13 +91,53 @@ The composer has a real cursor and supports:
 - **Ctrl+A / Ctrl+E**: jump to the start or end.
 - **Ctrl+W / Ctrl+U / Ctrl+K**: delete the previous word, text before the cursor,
   or text after the cursor.
-- **Esc**: interrupt a running turn; **Ctrl+C**: quit.
+- **Esc**: interrupt a running turn; **Ctrl+C**: open the attachment picker;
+  **Ctrl+Q** or `/quit`: exit.
 - **Up / Down / PageUp / PageDown / mouse wheel**: scroll the transcript. New
   output follows the bottom until you scroll away; **Ctrl+Home / Ctrl+End**
   jump to the top or bottom.
 - **Ctrl+O / Ctrl+T**: collapse or expand all tool calls or thinking blocks.
   The desktop provides equivalent **Toggle tool blocks** and **Toggle thinking
   blocks** controls, plus native conversation scrolling.
+
+### Photos and documents
+
+Press **Ctrl+C** to open the attachment path picker. Enter a path and press
+**Enter** to add it; **Esc** cancels and **Ctrl+U** clears the path. Repeat
+**Ctrl+C** to attach more files before sending the message. Attachments are
+limited to 4 MiB each, are stored with the session message, and are serialized
+as image/document content for providers that support them. UTF-8 documents are
+sent as text; images and binary documents are base64 encoded.
+
+## Skills and MCP
+
+Agent Skills are directories containing `SKILL.md`. Hermorah discovers them in
+`~/.hermorah/skills/`, `~/.agents/skills/`, `~/.pi/agent/skills/`, and the
+corresponding project `.hermorah/skills/`, `.pi/skills/`, and `.agents/skills/`
+locations. The system prompt advertises each skill's name, description, and
+path; the `skill_read` tool loads its full instructions on demand. Use `/skills`
+in the terminal to inspect the registry.
+
+MCP servers can be declared in `config.yaml` under `mcp.servers`. A stdio server
+uses `command`, `args`, optional `env`, `cwd`, `enabled`, and `timeout_seconds`;
+a streamable HTTP server uses `url`, optional `headers`, and the same timeout
+settings. Environment values such as `${DOCS_TOKEN}` are expanded. MCP tools
+are exposed as `mcp__<server>__<tool>` and pass through the same permission gate
+as built-in tools. A failed server does not prevent other tools from running.
+
+```yaml
+mcp:
+  servers:
+    filesystem:
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    docs:
+      url: https://example.com/mcp
+      headers:
+        Authorization: "Bearer ${DOCS_TOKEN}"
+```
+
+Use `/mcp` in the terminal to refresh and inspect server connections.
 
 ## Configuration
 

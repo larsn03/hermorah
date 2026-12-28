@@ -1,8 +1,9 @@
+use crate::attachments;
 use crate::config::{Config, UiTheme};
 use crate::presentation::{Transcript, TranscriptEntry};
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 use crate::session::{SessionStore, SessionSummary};
-use crate::types::{Event, PermissionRequest, PermissionResponse};
+use crate::types::{Attachment, Event, PermissionRequest, PermissionResponse};
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event as InputEvent, KeyCode, KeyEvent,
@@ -64,6 +65,9 @@ struct UiState {
     scroll_max: usize,
     scroll_page: usize,
     follow_output: bool,
+    attachment_picker: bool,
+    attachment_input: String,
+    attachments: Vec<Attachment>,
 }
 
 impl UiState {
@@ -85,6 +89,9 @@ impl UiState {
             scroll_max: 0,
             scroll_page: 1,
             follow_output: true,
+            attachment_picker: false,
+            attachment_input: String::new(),
+            attachments: Vec::new(),
         }
     }
 
@@ -224,6 +231,40 @@ fn handle_scroll_key(key: KeyEvent, state: &mut UiState) -> bool {
     true
 }
 
+fn handle_attachment_key(key: KeyEvent, state: &mut UiState, workspace: Option<&std::path::Path>) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+        state.attachment_input.clear();
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.attachment_picker = false;
+            state.attachment_input.clear();
+            state.status = "Attachment picker cancelled.".into();
+        }
+        KeyCode::Enter => match attachments::load(&state.attachment_input, workspace) {
+            Ok(attachment) => {
+                state.status = format!("Attached {}; Ctrl+C adds another.", attachment.name);
+                state.attachments.push(attachment);
+                state.attachment_picker = false;
+                state.attachment_input.clear();
+            }
+            Err(error) => state.status = format!("Attachment error: {error}"),
+        },
+        KeyCode::Backspace => {
+            if let Some(character) = state.attachment_input.chars().next_back() {
+                let length = character.len_utf8();
+                let new_length = state.attachment_input.len() - length;
+                state.attachment_input.truncate(new_length);
+            }
+        }
+        KeyCode::Char(character) if key.modifiers.is_empty() => {
+            state.attachment_input.push(character);
+        }
+        _ => {}
+    }
+}
+
 const COMMAND_COMPLETIONS: &[&str] = &[
     "/help",
     "/new",
@@ -233,6 +274,8 @@ const COMMAND_COMPLETIONS: &[&str] = &[
     "/model",
     "/compact",
     "/doctor",
+    "/skills",
+    "/mcp",
     "/quit",
 ];
 
@@ -373,10 +416,27 @@ async fn event_loop(
                     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                         continue;
                     }
-                    if key.code == KeyCode::Char('c')
+                    if key.code == KeyCode::Char('q')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                     {
                         break;
+                    }
+                    if key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                        && state.pending.is_none()
+                        && state.picker.is_none()
+                        && !state.attachment_picker
+                    {
+                        state.attachment_picker = true;
+                        state.attachment_input.clear();
+                        state.status = "Attach a photo or document: enter a path, Enter to add, Esc to cancel.".into();
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
+                        continue;
+                    }
+                    if state.attachment_picker {
+                        handle_attachment_key(key, &mut state, workspace.as_deref());
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
+                        continue;
                     }
                     if state.pending.is_some() && handle_scroll_key(key, &mut state) {
                         draw(terminal, &mut state, &config, runtime.workspace())?;
@@ -466,15 +526,16 @@ async fn event_loop(
                             }
                         }
                         KeyCode::Enter => {
-                            if state.input.trim().is_empty() {
+                            if state.input.trim().is_empty() && state.attachments.is_empty() {
                                 continue;
                             }
                             let input = state.input.clone();
+                            let attachments = std::mem::take(&mut state.attachments);
                             state.input.clear();
                             state.cursor = 0;
                             state.selection_anchor = None;
                             state.completion_prefix = None;
-                            if input.starts_with('/') {
+                            if input.starts_with('/') && attachments.is_empty() {
                                 if input == "/quit" {
                                     break;
                                 }
@@ -489,12 +550,20 @@ async fn event_loop(
                                 ).await?;
                             } else {
                                 state.transcript.user(input.clone());
+                                for attachment in &attachments {
+                                    state.transcript.notice(format!(
+                                        "Attached: {} ({})",
+                                        attachment.name, attachment.media_type
+                                    ));
+                                }
                                 state.running = true;
                                 state.status = "Agent turn running… Esc interrupts.".into();
                                 let task_runtime = runtime.clone();
                                 let task_driver = driver.clone();
                                 tokio::spawn(async move {
-                                    task_runtime.run(&input, task_driver.as_ref()).await;
+                                    task_runtime
+                                        .run_with_attachments(&input, attachments, task_driver.as_ref())
+                                        .await;
                                 });
                             }
                         }
@@ -625,7 +694,9 @@ Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. T
 Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
 Blocks: Ctrl+O collapses/expands tool calls; Ctrl+T collapses/expands thinking blocks.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
-Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+C quits.\n",
+Attachments: Ctrl+C opens a path picker; Enter adds a photo/document, Esc cancels.\n\
+Extensions: /skills lists Agent Skills; /mcp lists MCP servers and tools.\n\
+Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+Q or /quit exits.\n",
             );
         }
         "/new" => {
@@ -723,6 +794,13 @@ Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl
                 crate::state::state_dir().display(),
                 config.model
             ));
+        }
+        "/skills" => {
+            state.append(&format!("{}\n", runtime.skills_summary()));
+        }
+        "/mcp" => {
+            let status = runtime.mcp_status().await;
+            state.append(&format!("{status}\n"));
         }
         _ => state.append(&format!("Unknown command: {input}. Try /help.\n")),
     }
@@ -1084,6 +1162,11 @@ fn draw(
                 Text::from("Session picker: ↑/↓ select, Enter resume, Esc cancel".to_string()),
                 palette.accent,
             )
+        } else if state.attachment_picker {
+            (
+                Text::from(format!("Attach path: {}", state.attachment_input)),
+                palette.accent,
+            )
         } else {
             let mut spans = vec![Span::raw("> ".to_string())];
             if let Some((start, end)) = state.selection_range() {
@@ -1106,7 +1189,11 @@ fn draw(
         );
         if state.pending.is_none() && state.picker.is_none() {
             let text_width = chunks[2].width.saturating_sub(2).max(1) as usize;
-            let cursor_width = UnicodeWidthStr::width(&state.input[..state.cursor]);
+            let cursor_width = if state.attachment_picker {
+                UnicodeWidthStr::width(state.attachment_input.as_str())
+            } else {
+                UnicodeWidthStr::width(&state.input[..state.cursor])
+            };
             let row = cursor_width / text_width;
             let column = cursor_width % text_width;
             if row < chunks[2].height as usize {
@@ -1118,6 +1205,8 @@ fn draw(
         }
         let completion = if state.pending.is_some() || state.picker.is_some() {
             String::new()
+        } else if state.attachment_picker {
+            "Enter adds the file · Esc cancels · Ctrl+U clears the path".into()
         } else {
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
@@ -1146,7 +1235,8 @@ fn draw(
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
-                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T blocks  ·  Ctrl+C quit".to_string(),
+                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T blocks  ·  Ctrl+C attach  ·  Ctrl+Q quit"
+                    .to_string(),
                 Style::default().fg(palette.muted),
             )]),
         ]);

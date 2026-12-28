@@ -1,5 +1,25 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: AttachmentKind,
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -31,6 +51,8 @@ pub struct Message {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
@@ -42,6 +64,7 @@ impl Message {
             tool_call_id: None,
             name: None,
             reasoning: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -53,6 +76,7 @@ impl Message {
             tool_call_id: None,
             name: None,
             reasoning: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -64,6 +88,7 @@ impl Message {
             tool_call_id: None,
             name: None,
             reasoning: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -75,6 +100,7 @@ impl Message {
             tool_call_id: Some(call.id.clone()),
             name: Some(call.name.clone()),
             reasoning: None,
+            attachments: Vec::new(),
         }
     }
 }

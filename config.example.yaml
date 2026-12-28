@@ -36,3 +36,15 @@ agent:
 
 ui:
   theme: dark
+
+# Optional Model Context Protocol servers. Stdio uses command/args; HTTP uses url.
+# mcp:
+#   servers:
+#     filesystem:
+#       command: npx
+#       args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+#       timeout_seconds: 30
+#     docs:
+#       url: https://example.com/mcp
+#       headers:
+#         Authorization: "Bearer ${DOCS_TOKEN}"

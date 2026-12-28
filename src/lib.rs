@@ -1,12 +1,15 @@
+pub mod attachments;
 pub mod cli;
 pub mod config;
 pub mod desktop;
 pub mod diagnostics;
+pub mod mcp;
 pub mod permissions;
 pub mod presentation;
 pub mod provider;
 pub mod runtime;
 pub mod session;
+pub mod skills;
 pub mod state;
 pub mod tools;
 pub mod tui;

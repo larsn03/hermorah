@@ -1,5 +1,5 @@
 use crate::config::{ModelConfig, ProviderConfig, ProviderKind};
-use crate::types::{Event, Message, ToolCall};
+use crate::types::{AttachmentKind, Event, Message, ToolCall};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -54,6 +54,18 @@ impl ProviderClient {
         messages: &[Message],
         events: &UnboundedSender<Event>,
     ) -> Result<ProviderOutput, ProviderError> {
+        self.chat_with_tools(provider, model, messages, &builtin_tool_schemas(), events)
+            .await
+    }
+
+    pub async fn chat_with_tools(
+        &self,
+        provider: &ProviderConfig,
+        model: &ModelConfig,
+        messages: &[Message],
+        tools: &[Value],
+        events: &UnboundedSender<Event>,
+    ) -> Result<ProviderOutput, ProviderError> {
         if provider.kind == ProviderKind::Echo {
             let input = messages
                 .iter()
@@ -82,8 +94,8 @@ impl ProviderClient {
             ProviderKind::Echo => unreachable!(),
         };
         let body = match provider.kind {
-            ProviderKind::OpenAI => openai_request(messages, model),
-            ProviderKind::Anthropic => anthropic_request(messages, model),
+            ProviderKind::OpenAI => openai_request(messages, model, tools),
+            ProviderKind::Anthropic => anthropic_request(messages, model, tools),
             ProviderKind::Echo => unreachable!(),
         };
         let mut request = self.client.post(endpoint).json(&body);
@@ -507,13 +519,13 @@ fn finish_tool_fragments(
     Ok(calls)
 }
 
-fn openai_request(messages: &[Message], model: &ModelConfig) -> Value {
+fn openai_request(messages: &[Message], model: &ModelConfig, tools: &[Value]) -> Value {
     json!({
         "model": model.id,
         "max_tokens": model.max_output,
         "stream": true,
         "messages": openai_messages(messages),
-        "tools": openai_tools(),
+        "tools": openai_tools(tools),
     })
 }
 
@@ -545,6 +557,10 @@ fn openai_messages(messages: &[Message]) -> Vec<Value> {
                     "tool_call_id": message.tool_call_id,
                     "content": message.content,
                 }),
+                _ if !message.attachments.is_empty() => json!({
+                    "role": message.role,
+                    "content": openai_content_parts(message),
+                }),
                 _ => json!({"role": message.role, "content": content}),
             };
             if message.role == "assistant" {
@@ -572,7 +588,81 @@ fn anthropic_assistant_blocks(message: &Message, content: &str) -> Vec<Value> {
     blocks
 }
 
-fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
+fn openai_content_parts(message: &Message) -> Vec<Value> {
+    let mut parts = Vec::new();
+    let content = message.content.clone().unwrap_or_default();
+    if !content.is_empty() {
+        parts.push(json!({"type": "text", "text": content}));
+    }
+    for attachment in &message.attachments {
+        match attachment.kind {
+            AttachmentKind::Image => {
+                if let Some(data) = &attachment.data {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{};base64,{}", attachment.media_type, data),
+                            "detail": "auto"
+                        }
+                    }));
+                }
+            }
+            AttachmentKind::Document => {
+                if let Some(text) = &attachment.text {
+                    parts.push(json!({
+                        "type": "text",
+                        "text": format!("[Attached document: {}]\n{}", attachment.name, text),
+                    }));
+                } else if let Some(data) = &attachment.data {
+                    parts.push(json!({
+                        "type": "file",
+                        "file": {
+                            "filename": attachment.name,
+                            "file_data": format!("data:{};base64,{}", attachment.media_type, data)
+                        }
+                    }));
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn anthropic_user_blocks(message: &Message) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    let content = message.content.clone().unwrap_or_default();
+    if !content.is_empty() {
+        blocks.push(json!({"type": "text", "text": content}));
+    }
+    for attachment in &message.attachments {
+        match attachment.kind {
+            AttachmentKind::Image => {
+                if let Some(data) = &attachment.data {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": attachment.media_type, "data": data}
+                    }));
+                }
+            }
+            AttachmentKind::Document => {
+                if let Some(text) = &attachment.text {
+                    blocks.push(json!({
+                        "type": "document",
+                        "source": {"type": "text", "media_type": attachment.media_type, "data": text}
+                    }));
+                } else if let Some(data) = &attachment.data {
+                    blocks.push(json!({
+                        "type": "document",
+                        "source": {"type": "base64", "media_type": attachment.media_type, "data": data}
+                    }));
+                }
+            }
+        }
+    }
+    blocks
+}
+
+fn anthropic_request(messages: &[Message], model: &ModelConfig, tools: &[Value]) -> Value {
     let api_messages = messages
         .iter()
         .filter(|message| message.role != "system")
@@ -590,7 +680,7 @@ fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
                     "role": "user",
                     "content": [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}],
                 }),
-                "user" => json!({"role": "user", "content": [{"type": "text", "text": content}]}),
+                "user" => json!({"role": "user", "content": anthropic_user_blocks(message)}),
                 _ => json!({"role": "assistant", "content": anthropic_assistant_blocks(message, &content)}),
             }
         })
@@ -600,7 +690,7 @@ fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
         "max_tokens": model.max_output,
         "stream": true,
         "messages": api_messages,
-        "tools": tool_schemas(),
+        "tools": tools,
     });
     if let Some(system) = messages.iter().find(|message| message.role == "system") {
         body["system"] = Value::String(system.content.clone().unwrap_or_default());
@@ -608,9 +698,9 @@ fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
     body
 }
 
-fn openai_tools() -> Vec<Value> {
-    tool_schemas()
-        .into_iter()
+fn openai_tools(tools: &[Value]) -> Vec<Value> {
+    tools
+        .iter()
         .map(|schema| {
             json!({
                 "type": "function",
@@ -624,7 +714,7 @@ fn openai_tools() -> Vec<Value> {
         .collect()
 }
 
-fn tool_schemas() -> Vec<Value> {
+pub fn builtin_tool_schemas() -> Vec<Value> {
     vec![
         json!({"name":"read","description":"Read a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"}},"required":["path"]}}),
         json!({"name":"write","description":"Write a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}),
@@ -692,6 +782,47 @@ mod tests {
         assert_eq!(blocks[0]["type"], "thinking");
         assert_eq!(blocks[0]["thinking"], "reasoning");
         assert_eq!(blocks[1]["type"], "text");
+    }
+
+    #[test]
+    fn attachments_are_serialized_for_both_provider_formats() {
+        let mut message = Message::user("Inspect these files");
+        message.attachments = vec![
+            crate::types::Attachment {
+                path: std::path::PathBuf::from("photo.png"),
+                name: "photo.png".into(),
+                kind: AttachmentKind::Image,
+                media_type: "image/png".into(),
+                text: None,
+                data: Some("aW1hZ2U=".into()),
+            },
+            crate::types::Attachment {
+                path: std::path::PathBuf::from("notes.txt"),
+                name: "notes.txt".into(),
+                kind: AttachmentKind::Document,
+                media_type: "text/plain".into(),
+                text: Some("document text".into()),
+                data: None,
+            },
+        ];
+        let model = ModelConfig {
+            id: "model".into(),
+            context: 1_024,
+            max_output: 128,
+        };
+        let openai = openai_request(&[message.clone()], &model, &[]);
+        let parts = openai["messages"][0]["content"].as_array().unwrap();
+        assert!(parts.iter().any(|part| part["type"] == "image_url"));
+        assert!(parts.iter().any(|part| part["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("document text")));
+        let anthropic = anthropic_request(&[message], &model, &[]);
+        let blocks = anthropic["messages"][0]["content"].as_array().unwrap();
+        assert!(blocks.iter().any(|block| block["type"] == "image"));
+        assert!(blocks
+            .iter()
+            .any(|block| { block["type"] == "document" && block["source"]["type"] == "text" }));
     }
 
     #[test]

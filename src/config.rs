@@ -42,6 +42,65 @@ pub struct Config {
     pub agent: AgentConfig,
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfig {
+    #[serde(default)]
+    pub servers: BTreeMap<String, McpServerConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerConfig {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default = "default_mcp_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            url: None,
+            headers: BTreeMap::new(),
+            timeout_seconds: default_mcp_timeout(),
+            enabled: true,
+            description: String::new(),
+            kind: None,
+        }
+    }
+}
+
+fn default_mcp_timeout() -> u64 {
+    30
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_version() -> u32 {
@@ -58,6 +117,7 @@ impl Config {
             permissions: PermissionConfig::default(),
             agent: AgentConfig::default(),
             ui: UiConfig::default(),
+            mcp: McpConfig::default(),
         }
     }
 
@@ -205,6 +265,61 @@ impl Config {
         }
         if self.agent.max_turns == 0 || self.agent.output_char_limit == 0 {
             return Err(ConfigError::Invalid("agent limits must be positive".into()));
+        }
+        for (name, server) in &self.mcp.servers {
+            if name.is_empty()
+                || !name.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+                })
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "MCP server name {name:?} contains unsupported characters"
+                )));
+            }
+            if server.command.is_some() == server.url.is_some() {
+                return Err(ConfigError::Invalid(format!(
+                    "MCP server {name} must define exactly one of command or url"
+                )));
+            }
+            if server.timeout_seconds == 0 {
+                return Err(ConfigError::Invalid(format!(
+                    "MCP server {name} timeout must be positive"
+                )));
+            }
+            if let Some(command) = &server.command {
+                if command.trim().is_empty() {
+                    return Err(ConfigError::Invalid(format!(
+                        "MCP server {name} command cannot be empty"
+                    )));
+                }
+            }
+            if let Some(url) = &server.url {
+                let parsed = reqwest::Url::parse(url).map_err(|error| {
+                    ConfigError::Invalid(format!("MCP server {name} has invalid url: {error}"))
+                })?;
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    return Err(ConfigError::Invalid(format!(
+                        "MCP server {name} url must use http or https"
+                    )));
+                }
+            }
+            if let Some(kind) = &server.kind {
+                if !matches!(kind.as_str(), "stdio" | "http" | "streamable-http") {
+                    return Err(ConfigError::Invalid(format!(
+                        "MCP server {name} has unsupported type {kind}"
+                    )));
+                }
+                let matches_transport = match kind.as_str() {
+                    "stdio" => server.command.is_some(),
+                    "http" | "streamable-http" => server.url.is_some(),
+                    _ => false,
+                };
+                if !matches_transport {
+                    return Err(ConfigError::Invalid(format!(
+                        "MCP server {name} type {kind} does not match its command/url"
+                    )));
+                }
+            }
         }
         for rule in self
             .permissions
@@ -600,5 +715,16 @@ mod tests {
         .unwrap();
         let config = Config::load(Some(&user), Some(&project)).unwrap();
         assert_eq!(config.ui.theme, UiTheme::Light);
+    }
+
+    #[test]
+    fn mcp_configuration_is_validated() {
+        let unknown = serde_yaml::from_str::<Config>("mcp:\n  typo: {}\n");
+        assert!(unknown.is_err());
+        let mismatched = serde_yaml::from_str::<Config>(
+            "mcp:\n  servers:\n    demo:\n      command: sh\n      url: http://localhost:8080/mcp\n      type: stdio\n",
+        )
+        .unwrap();
+        assert!(mismatched.validate().is_err());
     }
 }

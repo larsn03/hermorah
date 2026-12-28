@@ -74,7 +74,7 @@ pub async fn run(
             },
             move |window, cx| {
                 window.set_window_title("Hermorah");
-                window.set_client_corner_radii(Corners::all(px(12.0)));
+                window.set_client_corner_radii(Corners::all(px(16.0)));
                 let view = cx.new(|cx| {
                     DesktopView::new(
                         cx,
@@ -482,6 +482,7 @@ impl DesktopView {
             .id("window-titlebar")
             .w_full()
             .h(px(36.0))
+            .rounded(px(16.0))
             .flex()
             .flex_row()
             .items_center()
@@ -765,8 +766,12 @@ impl Render for DesktopView {
         };
         div()
             .size_full()
-            .rounded(px(12.0))
-            .overflow_hidden()
+            .p(px(8.0))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(16.0))
+                    .overflow_hidden()
             .flex()
             .flex_col()
             .bg(palette.canvas)
@@ -929,6 +934,7 @@ impl Render for DesktopView {
                             ),
                     ),
                 )
+            )
             )
     }
 }

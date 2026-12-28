@@ -2,7 +2,8 @@
 
 > **Status:** v1 implementation specification. The current Rust implementation
 > includes the shared agent runtime, providers, bounded tools, permission gates,
-> JSONL sessions, Ratatui terminal UI, GPUI desktop shell, diagnostics, and the
+> JSONL sessions, attachments, Agent Skills, MCP tools, Ratatui terminal UI,
+> GPUI desktop shell, diagnostics, and the
 > selected **Apocryphal Archive** artwork. This supersedes the AxolCode v0.2
 > prototype description in this directory. Research and API details were checked
 > on **2026-12-27**.
@@ -70,7 +71,10 @@ A small Cargo package can start with these modules:
 - `src/session.rs`: append-only JSONL session storage.
 - `src/config.rs`: YAML configuration and validation.
 - `src/runtime.rs`: the shared agent loop.
-- `src/tui.rs`: terminal rendering, cursor editing, and command completion.
+- `src/attachments.rs`: bounded attachment loading and provider-ready encoding.
+- `src/skills.rs`: Agent Skill discovery and lazy instruction loading.
+- `src/mcp.rs`: stdio and streamable-HTTP MCP tool connections.
+- `src/tui.rs`: terminal rendering, cursor editing, attachments, and command completion.
 - `src/desktop.rs`: GPUI views, window state, and desktop actions.
 
 The core must not depend on either UI crate. Useful dependencies are `clap`,
@@ -104,6 +108,23 @@ The v1 tool set is intentionally small:
 | `glob`, `grep` | Bounded file search within the workspace. |
 | `web_search`, `web_fetch` | SearXNG search and bounded readable-text fetching. |
 | `todo` | A visible checklist for multi-step research and coding tasks. |
+| `skill_list`, `skill_read` | Discover installed Agent Skills and load full instructions lazily. |
+| `mcp__server__tool` | Execute namespaced tools from configured stdio or streamable-HTTP MCP servers. |
+
+Attachments are regular files of at most 4 MiB. The terminal's **Ctrl+C** path
+picker accepts images and documents; images and binary documents use base64,
+while UTF-8 documents retain text. Attachments are persisted with their message
+and serialized using provider-specific multimodal content.
+
+Agent Skills follow the `SKILL.md` directory convention. Project, user, state,
+and Pi-compatible roots are searched recursively, and YAML frontmatter supplies
+the routing description. Only metadata enters the system prompt; `skill_read`
+loads the full instructions when the model invokes a skill. MCP configuration
+supports stdio `command`/`args` and HTTP `url`/`headers`, environment expansion,
+enabled flags, and timeouts. MCP tools are namespaced as
+`mcp__<server>__<tool>` and use the same permission gate as built-in tools.
+Optional planning disables MCP calls because their write behavior is not
+annotated.
 
 Providers support streaming and tool calling. The initial providers are an
 OpenAI-compatible `/v1/chat/completions` backend and an Anthropic-style
@@ -226,7 +247,9 @@ transcript; new output follows the bottom until the user scrolls away. Ctrl+O
 and Ctrl+T collapse or expand tool and thinking blocks, respectively. The
 unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
 Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
-`/help`, and `/doctor`. `Esc` interrupts a running turn. Both frontends offer the
+`/skills`, `/mcp`, `/help`, `/doctor`, and `/quit`. `Ctrl+C` opens the attachment
+path picker, while `Ctrl+Q` or `/quit` exits and `Esc` interrupts a running turn.
+Both frontends offer the
 same **once**, **always**, and **deny** choices in permission prompts.
 
 ### Desktop UI
@@ -236,8 +259,9 @@ branding. Reference screenshots show a quiet sidebar with sessions grouped by
 folder, a mostly unframed conversation, and a rounded composer with controls
 underneath. Hermorah uses that structure with a session sidebar grouped by
 workspace, a central conversation, and a prominent composer with model and
-workspace details below it. The outer layout and sidebar use 12 px rounded
-corners with a transparent window background. A custom client-side titlebar
+workspace details below it. A transparent 8 px outer margin and explicit 16 px
+rounded clipping contain full-width child panels, with rounded sidebar/titlebar
+elements and a matching native client-corner hint. A custom client-side titlebar
 provides dragging, double-click zoom, minimize, maximize, close, and a right-click
 window menu. Violet accents remain part of Hermorah's own visual identity. The
 conversation supports native vertical scrolling and clickable controls for

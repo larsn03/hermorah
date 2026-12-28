@@ -29,6 +29,8 @@ pub enum RuleKind {
     WebSearch,
     WebFetch,
     Todo,
+    Skill,
+    Mcp,
 }
 
 impl RuleKind {
@@ -43,6 +45,8 @@ impl RuleKind {
             "websearch" => Some(Self::WebSearch),
             "webfetch" => Some(Self::WebFetch),
             "todo" => Some(Self::Todo),
+            "skill" => Some(Self::Skill),
+            "mcp" => Some(Self::Mcp),
             _ => None,
         }
     }
@@ -58,6 +62,8 @@ impl RuleKind {
             Self::WebSearch => "WebSearch",
             Self::WebFetch => "WebFetch",
             Self::Todo => "Todo",
+            Self::Skill => "Skill",
+            Self::Mcp => "Mcp",
         }
     }
 }
@@ -108,6 +114,8 @@ impl PermissionRule {
             RuleKind::WebSearch => argument_string(call, "query"),
             RuleKind::WebFetch => argument_string(call, "url"),
             RuleKind::Todo => "*".into(),
+            RuleKind::Skill => argument_string(call, "name").pipe_optional("*"),
+            RuleKind::Mcp => call.name.clone(),
         };
         let Ok(pattern) = Pattern::new(&self.pattern) else {
             return false;
@@ -169,6 +177,11 @@ pub fn rule_for_call(call: &ToolCall) -> String {
         "web_search" => (RuleKind::WebSearch, argument_string(call, "query")),
         "web_fetch" => (RuleKind::WebFetch, argument_string(call, "url")),
         "todo" => (RuleKind::Todo, "*".into()),
+        "skill_list" | "skill_read" => (
+            RuleKind::Skill,
+            argument_string(call, "name").pipe_optional("*"),
+        ),
+        _ if call.name.starts_with("mcp__") => (RuleKind::Mcp, call.name.clone()),
         _ => (RuleKind::Todo, "*".into()),
     };
     PermissionRule { kind, pattern }.spec()
@@ -197,6 +210,11 @@ pub fn evaluate(
         if call.name == "bash" && !is_read_only_command(&argument_string(call, "command")) {
             return Ok(GateDecision::Deny(
                 "planning allows only read-only shell commands".into(),
+            ));
+        }
+        if call.name.starts_with("mcp__") {
+            return Ok(GateDecision::Deny(
+                "planning disables MCP tools because their write behavior is not annotated".into(),
             ));
         }
     }

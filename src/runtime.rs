@@ -1,10 +1,15 @@
 use crate::config::{Config, ConfigError};
+use crate::mcp::McpRegistry;
 use crate::permissions::{evaluate, rule_for_call, GateDecision};
-use crate::provider::ProviderClient;
+use crate::provider::{builtin_tool_schemas, ProviderClient};
 use crate::session::{SessionData, SessionError, SessionStore};
+use crate::skills::SkillRegistry;
 use crate::tools::{execute_tool, preview_call};
-use crate::types::{Event, Message, PermissionRequest, PermissionResponse, ToolCall, ToolResult};
+use crate::types::{
+    Attachment, Event, Message, PermissionRequest, PermissionResponse, ToolCall, ToolResult,
+};
 use async_trait::async_trait;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -86,6 +91,8 @@ pub struct AgentRuntime {
     cancelled: AtomicBool,
     next_request_id: AtomicU64,
     plan_mode: bool,
+    skills: SkillRegistry,
+    mcp: Mutex<McpRegistry>,
 }
 
 impl AgentRuntime {
@@ -137,6 +144,8 @@ impl AgentRuntime {
         plan_mode: bool,
     ) -> Self {
         let messages = session.messages.clone();
+        let skills = SkillRegistry::discover(workspace.as_deref());
+        let mcp = McpRegistry::new(config.mcp.clone(), workspace.clone());
         Self {
             config: RwLock::new(config),
             workspace,
@@ -149,6 +158,8 @@ impl AgentRuntime {
             cancelled: AtomicBool::new(false),
             next_request_id: AtomicU64::new(1),
             plan_mode,
+            skills,
+            mcp: Mutex::new(mcp),
         }
     }
 
@@ -175,9 +186,19 @@ impl AgentRuntime {
     /// Run one user turn. Provider and tool errors are emitted as events so a
     /// frontend can keep its event loop alive and show the error to the user.
     pub async fn run(&self, input: &str, driver: &dyn PermissionDriver) {
+        self.run_with_attachments(input, Vec::new(), driver).await;
+    }
+
+    pub async fn run_with_attachments(
+        &self,
+        input: &str,
+        attachments: Vec<Attachment>,
+        driver: &dyn PermissionDriver,
+    ) {
         let _turn = self.turn_lock.lock().await;
         self.cancelled.store(false, Ordering::SeqCst);
-        let user = Message::user(input);
+        let mut user = Message::user(input);
+        user.attachments = attachments;
         {
             let mut messages = self.messages.lock().await;
             messages.push(user.clone());
@@ -204,10 +225,15 @@ impl AgentRuntime {
                     }
                 }
             };
+            let mcp_errors = self.mcp.lock().await.refresh().await;
+            for error in mcp_errors {
+                self.emit_error(&error);
+            }
+            let tools = self.available_tools().await;
             let history = self.provider_history().await;
             let output = match self
                 .provider
-                .chat(&provider, &model, &history, &self.events)
+                .chat_with_tools(&provider, &model, &history, &tools, &self.events)
                 .await
             {
                 Ok(output) => output,
@@ -329,6 +355,18 @@ impl AgentRuntime {
     }
 
     async fn run_tool(&self, call: &ToolCall) -> ToolResult {
+        if matches!(call.name.as_str(), "skill_list" | "skill_read") {
+            return self.skills.execute(call);
+        }
+        if call.name.starts_with("mcp__") {
+            return self
+                .mcp
+                .lock()
+                .await
+                .call(call)
+                .await
+                .unwrap_or_else(|| ToolResult::error(call, "MCP tool is not registered"));
+        }
         let config = self.config.read().await;
         match execute_tool(call, self.workspace.as_deref(), &config).await {
             Ok(result) => result,
@@ -336,13 +374,20 @@ impl AgentRuntime {
         }
     }
 
+    async fn available_tools(&self) -> Vec<Value> {
+        let mut schemas = builtin_tool_schemas();
+        schemas.extend(self.skills.schemas());
+        schemas.extend(self.mcp.lock().await.schemas());
+        schemas
+    }
+
     async fn provider_history(&self) -> Vec<Message> {
-        let mut history = vec![Message::system(self.system_prompt())];
+        let mut history = vec![Message::system(self.system_prompt().await)];
         history.extend(self.messages.lock().await.iter().cloned());
         history
     }
 
-    fn system_prompt(&self) -> String {
+    async fn system_prompt(&self) -> String {
         let mut prompt = String::from(
             "You are Hermorah, a practical local AI agent. Use the available tools when they help. \
              Be concise, explain important actions, and never claim that a tool succeeded without a result.",
@@ -358,9 +403,30 @@ impl AgentRuntime {
             );
         }
         if self.plan_mode {
-            prompt.push_str("\n\nPlanning mode is read-only. Do not request write tools.");
+            prompt.push_str("\n\nPlanning mode is read-only. Do not request write tools; MCP tools are disabled in planning mode.");
+        }
+        prompt.push_str(&self.skills.system_prompt());
+        let mcp_summary = self.mcp.lock().await.summary();
+        if !mcp_summary.starts_with("No MCP servers") {
+            prompt.push_str("\n\nMCP servers:\n");
+            prompt.push_str(&mcp_summary);
         }
         prompt
+    }
+
+    pub fn skills_summary(&self) -> String {
+        self.skills.summary()
+    }
+
+    pub async fn mcp_status(&self) -> String {
+        let mut mcp = self.mcp.lock().await;
+        let errors = mcp.refresh().await;
+        let mut status = mcp.summary();
+        if !errors.is_empty() {
+            status.push_str("\nErrors:\n");
+            status.push_str(&errors.join("\n"));
+        }
+        status
     }
 
     fn emit_error(&self, message: &str) {
