@@ -24,10 +24,12 @@ use ratatui::{
 use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
 
 const LOADING_FRAMES: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+const STATUS_MESSAGE_DURATION: Duration = Duration::from_secs(3);
 
 pub async fn run(
     config: Config,
@@ -58,6 +60,7 @@ struct UiState {
     picker_index: usize,
     running: bool,
     status: String,
+    status_reset_at: Option<Instant>,
     cursor: usize,
     selection_anchor: Option<usize>,
     completion_prefix: Option<String>,
@@ -81,6 +84,7 @@ impl UiState {
             picker_index: 0,
             running: false,
             status: "Ready. Type a message, or /help for commands.".into(),
+            status_reset_at: None,
             cursor: 0,
             selection_anchor: None,
             completion_prefix: None,
@@ -97,6 +101,36 @@ impl UiState {
 
     fn append(&mut self, text: &str) {
         self.transcript.notice(text);
+    }
+
+    fn set_persistent_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+        self.status_reset_at = None;
+    }
+
+    fn set_transient_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+        self.status_reset_at = Some(Instant::now() + STATUS_MESSAGE_DURATION);
+    }
+
+    fn expire_status(&mut self) -> bool {
+        let Some(reset_at) = self.status_reset_at else {
+            return false;
+        };
+        if reset_at > Instant::now() {
+            return false;
+        }
+        self.status = if self.running {
+            "Waiting for model".into()
+        } else if self.pending.is_some() {
+            "Permission required".into()
+        } else if self.picker.is_some() {
+            "Choose a session: ↑/↓ and Enter; Esc cancels.".into()
+        } else {
+            "Ready. Type a message, or /help for commands.".into()
+        };
+        self.status_reset_at = None;
+        true
     }
 
     fn selection_range(&self) -> Option<(usize, usize)> {
@@ -143,7 +177,7 @@ impl UiState {
         let Some(attachment) = self.attachments.pop() else {
             return false;
         };
-        self.status = format!("Removed attachment {}.", attachment.name);
+        self.set_transient_status(format!("Removed attachment {}.", attachment.name));
         true
     }
 
@@ -180,20 +214,20 @@ impl UiState {
 
     fn toggle_tool_blocks(&mut self) {
         self.collapse_all_tools = !self.collapse_all_tools;
-        self.status = if self.collapse_all_tools {
-            "Tool calls collapsed, including new calls.".into()
+        self.set_transient_status(if self.collapse_all_tools {
+            "Tool calls collapsed, including new calls."
         } else {
-            "Tool calls expanded.".into()
-        };
+            "Tool calls expanded."
+        });
     }
 
     fn toggle_thinking_blocks(&mut self) {
         self.collapse_all_thinking = !self.collapse_all_thinking;
-        self.status = if self.collapse_all_thinking {
-            "Thinking blocks collapsed, including new blocks.".into()
+        self.set_transient_status(if self.collapse_all_thinking {
+            "Thinking blocks collapsed, including new blocks."
         } else {
-            "Thinking blocks expanded.".into()
-        };
+            "Thinking blocks expanded."
+        });
     }
 
     fn scroll_up(&mut self, amount: usize) {
@@ -322,7 +356,7 @@ fn apply_completion(state: &mut UiState, config: &Config, forward: bool) {
         .unwrap_or_else(|| state.input.clone());
     let candidates = completion_candidates(&prefix, config);
     if candidates.is_empty() {
-        state.status = "No command or model completions for this input.".into();
+        state.set_transient_status("No command or model completions for this input.");
         return;
     }
     let current = candidates
@@ -338,7 +372,7 @@ fn apply_completion(state: &mut UiState, config: &Config, forward: bool) {
     state.cursor = state.input.len();
     state.selection_anchor = None;
     state.completion_prefix = Some(prefix);
-    state.status = format!("Completion: {}", state.input);
+    state.set_transient_status(format!("Completion: {}", state.input));
 }
 
 async fn event_loop(
@@ -365,8 +399,8 @@ async fn event_loop(
         }
     });
     let mut state = UiState::new();
-    let mut loading_tick = tokio::time::interval(std::time::Duration::from_millis(120));
-    loading_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ui_tick = tokio::time::interval(Duration::from_millis(120));
+    ui_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     state.append("✦ hermorah — local-first AI agent\n");
     state.append(&format!("Model: {}\n", config.model));
     if let Some(workspace) = &workspace {
@@ -405,11 +439,15 @@ async fn event_loop(
                     {
                         match attachments::load_clipboard(workspace.as_deref()) {
                             Ok(attachment) => {
-                                state.status =
-                                    format!("Attached {}; Ctrl+V adds another.", attachment.name);
+                                state.set_transient_status(format!(
+                                    "Attached {}; Ctrl+V adds another.",
+                                    attachment.name
+                                ));
                                 state.attachments.push(attachment);
                             }
-                            Err(error) => state.status = format!("Attachment error: {error}"),
+                            Err(error) => {
+                                state.set_transient_status(format!("Attachment error: {error}"))
+                            }
                         }
                         draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
@@ -430,7 +468,7 @@ async fn event_loop(
                             }
                         };
                         let _ = permission_responses.send(response);
-                        state.status = "Permission decision sent.".into();
+                        state.set_transient_status("Permission decision sent.");
                         draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
                     }
@@ -498,7 +536,9 @@ async fn event_loop(
                         KeyCode::Esc => {
                             if state.running {
                                 runtime.cancel();
-                                state.status = "Interrupt requested; waiting for the current turn to stop.".into();
+                                state.set_persistent_status(
+                                    "Interrupt requested; waiting for the current turn to stop.",
+                                );
                             }
                         }
                         KeyCode::Enter => {
@@ -534,7 +574,7 @@ async fn event_loop(
                                 }
                                 state.running = true;
                                 state.spinner_frame = 0;
-                                state.status = "Waiting for model".into();
+                                state.set_persistent_status("Waiting for model");
                                 let task_runtime = runtime.clone();
                                 let task_driver = driver.clone();
                                 tokio::spawn(async move {
@@ -585,9 +625,14 @@ async fn event_loop(
                 handle_event(event, &mut state);
                 draw(terminal, &mut state, &config, runtime.workspace())?;
             }
-            _ = loading_tick.tick(), if state.running => {
-                state.spinner_frame = (state.spinner_frame + 1) % LOADING_FRAMES.len();
-                draw(terminal, &mut state, &config, runtime.workspace())?;
+            _ = ui_tick.tick() => {
+                let status_changed = state.expire_status();
+                if state.running {
+                    state.spinner_frame = (state.spinner_frame + 1) % LOADING_FRAMES.len();
+                }
+                if state.running || status_changed {
+                    draw(terminal, &mut state, &config, runtime.workspace())?;
+                }
             }
         }
     }
@@ -602,10 +647,10 @@ fn handle_event(event: Event, state: &mut UiState) {
         Event::ToolFinished { result } => state.transcript.tool_finished(&result),
         Event::PermissionRequested { request } => {
             state.pending = Some(request.clone());
-            state.status = format!(
+            state.set_persistent_status(format!(
                 "Permission: {} — [1] once  [2] always  [3] deny",
                 request.call.name
-            );
+            ));
             state.transcript.permission(request);
         }
         Event::PermissionChanged { rule } => {
@@ -615,17 +660,16 @@ fn handle_event(event: Event, state: &mut UiState) {
         }
         Event::TurnFinished { cancelled } => {
             state.running = false;
-            state.status = if cancelled {
+            state.set_transient_status(if cancelled {
                 "Turn interrupted."
             } else {
                 "Turn finished."
-            }
-            .into();
+            });
             state.transcript.finish();
         }
         Event::Error { message } => {
             state.transcript.error(message);
-            state.status = "Error; ready for another message.".into();
+            state.set_transient_status("Error; ready for another message.");
         }
         Event::Info { message } => state.transcript.notice(message),
     }
@@ -712,7 +756,7 @@ Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl
             } else {
                 state.picker = Some(sessions);
                 state.picker_index = 0;
-                state.status = "Choose a session: ↑/↓ and Enter; Esc cancels.".into();
+                state.set_persistent_status("Choose a session: ↑/↓ and Enter; Esc cancels.");
             }
         }
         "/permissions" => {
@@ -788,7 +832,7 @@ fn handle_picker_key(
         }
         KeyCode::Esc => {
             state.picker = None;
-            state.status = "Session picker cancelled.".into();
+            state.set_transient_status("Session picker cancelled.");
         }
         KeyCode::Enter => {
             if let Some(selected) = sessions.get(state.picker_index).cloned() {
@@ -1416,6 +1460,19 @@ mod tests {
         assert_eq!(next_word_boundary("α β", 0), 3);
         assert_eq!(next_word_boundary("α β", 2), 3);
         assert_eq!(previous_word_boundary("α β", 5), 3);
+    }
+
+    #[test]
+    fn transient_status_expires_to_ready() {
+        let mut state = UiState::new();
+        state.set_transient_status("Thinking blocks expanded.");
+        state.status_reset_at = Some(Instant::now() - Duration::from_millis(1));
+        assert!(state.expire_status());
+        assert_eq!(
+            state.status,
+            "Ready. Type a message, or /help for commands."
+        );
+        assert_eq!(state.status_reset_at, None);
     }
 
     #[test]

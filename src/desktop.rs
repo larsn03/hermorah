@@ -19,6 +19,8 @@ use crate::types::{Event, PermissionRequest, PermissionResponse};
 #[cfg(feature = "desktop")]
 use std::sync::Arc;
 #[cfg(feature = "desktop")]
+use std::time::{Duration, Instant};
+#[cfg(feature = "desktop")]
 use tokio::sync::mpsc;
 
 #[cfg(feature = "desktop")]
@@ -32,6 +34,9 @@ use gpui::{
 };
 #[cfg(feature = "desktop")]
 use gpui_platform::application;
+
+#[cfg(feature = "desktop")]
+const STATUS_MESSAGE_DURATION: Duration = Duration::from_secs(3);
 
 #[cfg(not(feature = "desktop"))]
 pub async fn run(
@@ -179,8 +184,10 @@ struct DesktopView {
     pending: Option<PermissionRequest>,
     running: bool,
     status: String,
+    status_reset_at: Option<Instant>,
     focus_handle: FocusHandle,
     _events_task: Task<()>,
+    _status_task: Task<()>,
 }
 
 #[cfg(feature = "desktop")]
@@ -208,6 +215,20 @@ impl DesktopView {
                 }
             }
         });
+        let status_task = cx.spawn(async move |this, cx| {
+            let mut interval = tokio::time::interval(Duration::from_millis(250));
+            loop {
+                interval.tick().await;
+                let updated = this.update(cx, |this, cx| {
+                    if this.expire_status() {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
         let sessions = store.list().unwrap_or_default();
         let active_session = runtime.session_id().to_string();
         Self {
@@ -229,9 +250,41 @@ impl DesktopView {
             pending: None,
             running: false,
             status: "Ready".into(),
+            status_reset_at: None,
             focus_handle: cx.focus_handle(),
             _events_task: events_task,
+            _status_task: status_task,
         }
+    }
+
+    fn set_persistent_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+        self.status_reset_at = None;
+    }
+
+    fn set_transient_status(&mut self, status: impl Into<String>) {
+        self.status = status.into();
+        self.status_reset_at = Some(Instant::now() + STATUS_MESSAGE_DURATION);
+    }
+
+    fn expire_status(&mut self) -> bool {
+        let Some(reset_at) = self.status_reset_at else {
+            return false;
+        };
+        if reset_at > Instant::now() {
+            return false;
+        }
+        self.status = if self.running {
+            "Waiting for model".into()
+        } else if self.pending.is_some() {
+            "Permission required".into()
+        } else if self.picking_workspace {
+            "Choose a workspace".into()
+        } else {
+            "Ready".into()
+        };
+        self.status_reset_at = None;
+        true
     }
 
     fn handle_event(&mut self, event: Event) {
@@ -242,7 +295,7 @@ impl DesktopView {
             Event::ToolFinished { result } => self.transcript.tool_finished(&result),
             Event::PermissionRequested { request } => {
                 self.pending = Some(request.clone());
-                self.status = "Permission required".into();
+                self.set_persistent_status("Permission required");
                 self.transcript.permission(request);
             }
             Event::PermissionChanged { rule } => {
@@ -251,14 +304,14 @@ impl DesktopView {
             }
             Event::TurnFinished { cancelled } => {
                 self.running = false;
-                self.status = if cancelled { "Interrupted" } else { "Ready" }.into();
+                self.set_transient_status(if cancelled { "Interrupted" } else { "Ready" });
                 self.transcript.finish();
                 self.sessions = self.store.list().unwrap_or_default();
             }
             Event::Error { message } => {
                 self.running = false;
                 self.transcript.error(message);
-                self.status = "Error".into();
+                self.set_transient_status("Error");
             }
             Event::Info { message } => self.transcript.notice(message),
         }
@@ -266,21 +319,21 @@ impl DesktopView {
 
     fn toggle_tool_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.collapse_all_tools = !self.collapse_all_tools;
-        self.status = if self.collapse_all_tools {
-            "Tool calls collapsed, including new calls.".into()
+        self.set_transient_status(if self.collapse_all_tools {
+            "Tool calls collapsed, including new calls."
         } else {
-            "Tool calls expanded.".into()
-        };
+            "Tool calls expanded."
+        });
         cx.notify();
     }
 
     fn toggle_thinking_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.collapse_all_thinking = !self.collapse_all_thinking;
-        self.status = if self.collapse_all_thinking {
-            "Thinking blocks collapsed, including new blocks.".into()
+        self.set_transient_status(if self.collapse_all_thinking {
+            "Thinking blocks collapsed, including new blocks."
         } else {
-            "Thinking blocks expanded.".into()
-        };
+            "Thinking blocks expanded."
+        });
         cx.notify();
     }
 
@@ -300,7 +353,7 @@ impl DesktopView {
         self.input.clear();
         self.transcript.user(input.clone());
         self.running = true;
-        self.status = "Waiting for model".into();
+        self.set_persistent_status("Waiting for model");
         let runtime = self.runtime.clone();
         let driver = self.driver.clone();
         tokio::spawn(async move {
@@ -325,7 +378,7 @@ impl DesktopView {
                 self.transcript = Transcript::new();
                 self.collapse_all_tools = false;
                 self.collapse_all_thinking = false;
-                self.status = "New chat ready".into();
+                self.set_transient_status("New chat ready");
             }
             Err(error) => self.transcript.error(format!("Error: {error}")),
         }
@@ -354,7 +407,7 @@ impl DesktopView {
                         self.transcript = Transcript::new();
                         self.collapse_all_tools = false;
                         self.collapse_all_thinking = false;
-                        self.status = "Workspace selected".into();
+                        self.set_transient_status("Workspace selected");
                     }
                     Err(error) => self.transcript.error(format!("Error: {error}")),
                 }
@@ -367,7 +420,7 @@ impl DesktopView {
     fn approve(&mut self, response: PermissionResponse, cx: &mut Context<Self>) {
         if self.pending.take().is_some() {
             let _ = self.permission_responses.send(response);
-            self.status = format!("Permission decision: {response:?}");
+            self.set_transient_status(format!("Permission decision: {response:?}"));
             self.transcript.notice(format!("Permission: {response:?}"));
         }
         cx.notify();
@@ -415,7 +468,7 @@ impl DesktopView {
                 self.collapse_all_thinking = false;
                 self.transcript
                     .notice(format!("Resumed session {}.", session.session_id));
-                self.status = "Session resumed".into();
+                self.set_transient_status("Session resumed");
             }
             Err(error) => self.transcript.error(format!("Error: {error}")),
         }
@@ -451,7 +504,7 @@ impl DesktopView {
             "escape" => {
                 if self.running {
                     self.runtime.cancel();
-                    self.status = "Interrupt requested".into();
+                    self.set_persistent_status("Interrupt requested");
                 }
                 cx.notify();
             }

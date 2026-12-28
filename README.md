@@ -105,7 +105,8 @@ The composer has a real cursor and supports:
   plus native conversation scrolling.
 
 The terminal footer shows an animated loading symbol and `Waiting for model`
-while a turn is running. Violet separator rows distinguish the header and footer
+while a turn is running. Transient status messages return to the ready status
+after three seconds. Violet separator rows distinguish the header and footer
 from the conversation and composer in both interfaces.
 
 ### Markdown transcript

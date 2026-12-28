@@ -265,7 +265,9 @@ Both frontends offer the
 same **once**, **always**, and **deny** choices in permission prompts. Violet
 separator rows distinguish the header and footer from the conversation and
 composer. While a terminal turn is running, an animated spinner and the readable
-status `Waiting for model` appear in the footer.
+status `Waiting for model` appear in the footer. Transient status messages
+return to the appropriate ready, waiting, permission, or session status after
+three seconds.
 
 ### Desktop UI
 
@@ -286,7 +288,8 @@ including emphasis, links, code, headings, and lists. The interface supports
 streaming answers, tool details, diffs, permission dialogs,
 settings, and keyboard/mouse interaction through native GPUI views. The
 titlebar and status area have violet separator rows, and a running turn displays
-a loading symbol with the readable status `Waiting for model`.
+a loading symbol with the readable status `Waiting for model`. Its transient
+status messages also expire after three seconds.
 
 Both interfaces use the same permission decisions and session events. Neither
 UI executes tools independently of the core.
