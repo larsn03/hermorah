@@ -599,11 +599,11 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             border: Color::Rgb(51, 65, 85),
             text: Color::Rgb(226, 232, 240),
             muted: Color::Rgb(148, 163, 184),
-            accent: Color::Rgb(34, 211, 238),
+            accent: Color::Rgb(192, 132, 252),
             danger: Color::Rgb(248, 113, 113),
             warning: Color::Rgb(251, 191, 36),
             success: Color::Rgb(52, 211, 153),
-            user: Color::Rgb(129, 140, 248),
+            user: Color::Rgb(167, 139, 250),
         },
         UiTheme::Light => TerminalPalette {
             background: Color::Rgb(248, 250, 252),
@@ -612,11 +612,11 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             border: Color::Rgb(203, 213, 225),
             text: Color::Rgb(15, 23, 42),
             muted: Color::Rgb(100, 116, 139),
-            accent: Color::Rgb(15, 118, 110),
+            accent: Color::Rgb(126, 34, 206),
             danger: Color::Rgb(185, 28, 28),
             warning: Color::Rgb(180, 83, 9),
             success: Color::Rgb(21, 128, 61),
-            user: Color::Rgb(29, 78, 216),
+            user: Color::Rgb(124, 58, 237),
         },
     }
 }
