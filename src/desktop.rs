@@ -300,7 +300,7 @@ impl DesktopView {
         self.input.clear();
         self.transcript.user(input.clone());
         self.running = true;
-        self.status = "Agent turn running…".into();
+        self.status = "Waiting for model".into();
         let runtime = self.runtime.clone();
         let driver = self.driver.clone();
         tokio::spawn(async move {
@@ -755,6 +755,11 @@ impl Render for DesktopView {
         } else {
             palette.success
         };
+        let status_text = if self.running {
+            format!("⠋ {}", self.status)
+        } else {
+            self.status.clone()
+        };
         div()
             .size_full()
             .p(px(8.0))
@@ -768,6 +773,7 @@ impl Render for DesktopView {
             .bg(palette.canvas)
             .text_color(palette.text)
             .child(self.render_titlebar(palette))
+            .child(div().w_full().h(px(1.0)).bg(palette.accent))
             .child(
                 div()
                     .flex_1()
@@ -907,6 +913,7 @@ impl Render for DesktopView {
                                     ),
                             ),
                     )
+                    .child(div().w_full().h(px(1.0)).bg(palette.accent))
                     .child(
                         div()
                             .flex()
@@ -915,7 +922,7 @@ impl Render for DesktopView {
                                 div()
                                     .text_xs()
                                     .text_color(status_color)
-                                    .child(self.status.clone()),
+                                    .child(status_text),
                             )
                             .child(
                                 div()

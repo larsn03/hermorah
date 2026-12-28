@@ -27,6 +27,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthStr;
 
+const LOADING_FRAMES: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+
 pub async fn run(
     config: Config,
     workspace: Option<PathBuf>,
@@ -65,6 +67,7 @@ struct UiState {
     scroll_max: usize,
     scroll_page: usize,
     follow_output: bool,
+    spinner_frame: usize,
     attachments: Vec<Attachment>,
 }
 
@@ -87,6 +90,7 @@ impl UiState {
             scroll_max: 0,
             scroll_page: 1,
             follow_output: true,
+            spinner_frame: 0,
             attachments: Vec::new(),
         }
     }
@@ -361,6 +365,8 @@ async fn event_loop(
         }
     });
     let mut state = UiState::new();
+    let mut loading_tick = tokio::time::interval(std::time::Duration::from_millis(120));
+    loading_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     state.append("✦ hermorah — local-first AI agent\n");
     state.append(&format!("Model: {}\n", config.model));
     if let Some(workspace) = &workspace {
@@ -527,7 +533,8 @@ async fn event_loop(
                                     ));
                                 }
                                 state.running = true;
-                                state.status = "Agent turn running… Esc interrupts.".into();
+                                state.spinner_frame = 0;
+                                state.status = "Waiting for model".into();
                                 let task_runtime = runtime.clone();
                                 let task_driver = driver.clone();
                                 tokio::spawn(async move {
@@ -576,6 +583,10 @@ async fn event_loop(
             event = events_rx.recv() => {
                 let Some(event) = event else { break; };
                 handle_event(event, &mut state);
+                draw(terminal, &mut state, &config, runtime.workspace())?;
+            }
+            _ = loading_tick.tick(), if state.running => {
+                state.spinner_frame = (state.spinner_frame + 1) % LOADING_FRAMES.len();
                 draw(terminal, &mut state, &config, runtime.workspace())?;
             }
         }
@@ -1239,8 +1250,10 @@ fn draw(
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
+                Constraint::Length(1),
                 Constraint::Min(1),
                 Constraint::Length(2),
+                Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Length(2),
             ])
@@ -1268,6 +1281,11 @@ fn draw(
             Paragraph::new(header).style(Style::default().fg(palette.text)),
             chunks[0],
         );
+        frame.render_widget(
+            Paragraph::new("─".repeat(chunks[1].width as usize))
+                .style(Style::default().fg(palette.accent)),
+            chunks[1],
+        );
         let (body, _) = if let Some(sessions) = &state.picker {
             picker_text(sessions, state.picker_index, palette)
         } else {
@@ -1276,8 +1294,8 @@ fn draw(
         let body = Paragraph::new(body)
             .style(Style::default().fg(palette.text))
             .wrap(Wrap { trim: false });
-        let visible_lines = chunks[1].height as usize;
-        let line_count = body.line_count(chunks[1].width);
+        let visible_lines = chunks[2].height as usize;
+        let line_count = body.line_count(chunks[2].width);
         let max_scroll = line_count.saturating_sub(visible_lines);
         state.scroll_max = max_scroll;
         state.scroll_page = visible_lines.max(1);
@@ -1293,7 +1311,7 @@ fn draw(
         }
         frame.render_widget(
             body.scroll((scroll.min(u16::MAX as usize) as u16, 0)),
-            chunks[1],
+            chunks[2],
         );
         let (composer, composer_color) = if state.pending.is_some() {
             (
@@ -1312,10 +1330,10 @@ fn draw(
             Paragraph::new(composer)
                 .style(Style::default().fg(composer_color))
                 .wrap(Wrap { trim: false }),
-            chunks[2],
+            chunks[3],
         );
         if state.pending.is_none() && state.picker.is_none() {
-            let text_width = chunks[2].width.saturating_sub(2).max(1) as usize;
+            let text_width = chunks[3].width.saturating_sub(2).max(1) as usize;
             let attachment_width = state
                 .attachments
                 .iter()
@@ -1327,10 +1345,10 @@ fn draw(
                 attachment_width + UnicodeWidthStr::width(&state.input[..state.cursor]);
             let row = cursor_width / text_width;
             let column = cursor_width % text_width;
-            if row < chunks[2].height as usize {
+            if row < chunks[3].height as usize {
                 frame.set_cursor_position((
-                    chunks[2].x + 2 + column as u16,
-                    chunks[2].y + row as u16,
+                    chunks[3].x + 2 + column as u16,
+                    chunks[3].y + row as u16,
                 ));
             }
         }
@@ -1347,7 +1365,7 @@ fn draw(
         };
         frame.render_widget(
             Paragraph::new(completion).style(Style::default().fg(palette.muted)),
-            chunks[3],
+            chunks[4],
         );
         let status_color = if state.pending.is_some() {
             palette.warning
@@ -1358,9 +1376,14 @@ fn draw(
         } else {
             palette.success
         };
+        let status_symbol = if state.running {
+            LOADING_FRAMES[state.spinner_frame % LOADING_FRAMES.len()]
+        } else {
+            "●"
+        };
         let footer = Text::from(vec![
             Line::from(vec![Span::styled(
-                format!("● {}", state.status),
+                format!("{status_symbol} {}", state.status),
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
@@ -1369,7 +1392,12 @@ fn draw(
                 Style::default().fg(palette.muted),
             )]),
         ]);
-        frame.render_widget(Paragraph::new(footer), chunks[4]);
+        frame.render_widget(
+            Paragraph::new("─".repeat(chunks[5].width as usize))
+                .style(Style::default().fg(palette.accent)),
+            chunks[5],
+        );
+        frame.render_widget(Paragraph::new(footer), chunks[6]);
     })?;
     Ok(())
 }

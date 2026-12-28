@@ -262,7 +262,10 @@ Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
 `/skills`, `/mcp`, `/help`, `/doctor`, and `/quit`. `Ctrl+V` pastes a clipboard
 attachment, while `Ctrl+Q` or `/quit` exits and `Esc` interrupts a running turn.
 Both frontends offer the
-same **once**, **always**, and **deny** choices in permission prompts.
+same **once**, **always**, and **deny** choices in permission prompts. Violet
+separator rows distinguish the header and footer from the conversation and
+composer. While a terminal turn is running, an animated spinner and the readable
+status `Waiting for model` appear in the footer.
 
 ### Desktop UI
 
@@ -281,7 +284,9 @@ collapsing or expanding all tool calls and all thinking blocks, including new
 entries. User and assistant Markdown is rendered with styled GPUI text runs,
 including emphasis, links, code, headings, and lists. The interface supports
 streaming answers, tool details, diffs, permission dialogs,
-settings, and keyboard/mouse interaction through native GPUI views.
+settings, and keyboard/mouse interaction through native GPUI views. The
+titlebar and status area have violet separator rows, and a running turn displays
+a loading symbol with the readable status `Waiting for model`.
 
 Both interfaces use the same permission decisions and session events. Neither
 UI executes tools independently of the core.

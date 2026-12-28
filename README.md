@@ -104,6 +104,10 @@ The composer has a real cursor and supports:
   blocks created after the toggle. The desktop provides equivalent controls,
   plus native conversation scrolling.
 
+The terminal footer shows an animated loading symbol and `Waiting for model`
+while a turn is running. Violet separator rows distinguish the header and footer
+from the conversation and composer in both interfaces.
+
 ### Markdown transcript
 
 User and assistant messages are rendered as CommonMark with GitHub-style
