@@ -578,8 +578,6 @@ fn handle_picker_key(
 #[derive(Clone, Copy)]
 struct TerminalPalette {
     background: Color,
-    surface: Color,
-    surface_alt: Color,
     border: Color,
     text: Color,
     muted: Color,
@@ -594,8 +592,6 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
     match theme {
         UiTheme::Dark => TerminalPalette {
             background: Color::Rgb(9, 14, 25),
-            surface: Color::Rgb(17, 24, 39),
-            surface_alt: Color::Rgb(30, 41, 59),
             border: Color::Rgb(51, 65, 85),
             text: Color::Rgb(226, 232, 240),
             muted: Color::Rgb(148, 163, 184),
@@ -607,8 +603,6 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
         },
         UiTheme::Light => TerminalPalette {
             background: Color::Rgb(248, 250, 252),
-            surface: Color::Rgb(255, 255, 255),
-            surface_alt: Color::Rgb(241, 245, 249),
             border: Color::Rgb(203, 213, 225),
             text: Color::Rgb(15, 23, 42),
             muted: Color::Rgb(100, 116, 139),
@@ -821,13 +815,13 @@ fn draw(
         ]));
         frame.render_widget(
             Paragraph::new(header)
-                .style(Style::default().fg(palette.text).bg(palette.surface))
+                .style(Style::default().fg(palette.text).bg(palette.background))
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
                         .border_style(Style::default().fg(palette.border))
-                        .style(Style::default().bg(palette.surface)),
+                        .style(Style::default().bg(palette.background)),
                 ),
             chunks[0],
         );
@@ -842,14 +836,14 @@ fn draw(
             .min(u16::MAX as usize) as u16;
         frame.render_widget(
             Paragraph::new(body)
-                .style(Style::default().fg(palette.text).bg(palette.surface))
+                .style(Style::default().fg(palette.text).bg(palette.background))
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
                         .border_style(Style::default().fg(palette.border))
                         .title("Conversation")
-                        .style(Style::default().bg(palette.surface)),
+                        .style(Style::default().bg(palette.background)),
                 )
                 .wrap(Wrap { trim: false })
                 .scroll((scroll, 0)),
@@ -879,14 +873,14 @@ fn draw(
         };
         frame.render_widget(
             Paragraph::new(composer)
-                .style(Style::default().fg(composer_color).bg(palette.surface_alt))
+                .style(Style::default().fg(composer_color).bg(palette.background))
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
                         .border_type(BorderType::Rounded)
                         .border_style(Style::default().fg(border_color))
                         .title(title)
-                        .style(Style::default().bg(palette.surface_alt)),
+                        .style(Style::default().bg(palette.background)),
                 )
                 .wrap(Wrap { trim: false }),
             chunks[2],
@@ -915,7 +909,8 @@ fn draw(
             }
         };
         frame.render_widget(
-            Paragraph::new(completion).style(Style::default().fg(palette.muted)),
+            Paragraph::new(completion)
+                .style(Style::default().fg(palette.muted).bg(palette.background)),
             chunks[3],
         );
         let status_color = if state.pending.is_some() {
@@ -937,7 +932,10 @@ fn draw(
                 Style::default().fg(palette.muted),
             )]),
         ]);
-        frame.render_widget(Paragraph::new(footer), chunks[4]);
+        frame.render_widget(
+            Paragraph::new(footer).style(Style::default().bg(palette.background)),
+            chunks[4],
+        );
     })?;
     Ok(())
 }
