@@ -3,7 +3,7 @@ use crate::config::{Config, UiTheme};
 use crate::presentation::{Transcript, TranscriptEntry};
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 use crate::session::{SessionStore, SessionSummary};
-use crate::types::{Attachment, Event, PermissionRequest, PermissionResponse};
+use crate::types::{Attachment, AttachmentKind, Event, PermissionRequest, PermissionResponse};
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event as InputEvent, KeyCode, KeyEvent,
@@ -132,6 +132,45 @@ impl UiState {
         self.cursor = start + text.len();
         self.selection_anchor = None;
         self.completion_prefix = None;
+    }
+
+    fn delete_last_attachment(&mut self) -> bool {
+        let Some(attachment) = self.attachments.pop() else {
+            return false;
+        };
+        self.status = format!("Removed attachment {}.", attachment.name);
+        true
+    }
+
+    fn backspace(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        if let Some(character) = self.input[..self.cursor].chars().next_back() {
+            let start = self.cursor - character.len_utf8();
+            self.input.replace_range(start..self.cursor, "");
+            self.cursor = start;
+            self.selection_anchor = None;
+            self.completion_prefix = None;
+            return;
+        }
+        self.delete_last_attachment();
+    }
+
+    fn delete(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        if let Some(character) = self.input[self.cursor..].chars().next() {
+            let end = self.cursor + character.len_utf8();
+            self.input.replace_range(self.cursor..end, "");
+            self.selection_anchor = None;
+            self.completion_prefix = None;
+            return;
+        }
+        if self.cursor == self.input.len() {
+            self.delete_last_attachment();
+        }
     }
 
     fn toggle_tool_blocks(&mut self) {
@@ -521,29 +560,8 @@ async fn event_loop(
                             let cursor = state.input.len();
                             state.move_cursor(cursor, key.modifiers.contains(KeyModifiers::SHIFT));
                         }
-                        KeyCode::Backspace => {
-                            if !state.delete_selection() {
-                                if let Some(character) =
-                                    state.input[..state.cursor].chars().next_back()
-                                {
-                                    let start = state.cursor - character.len_utf8();
-                                    state.input.replace_range(start..state.cursor, "");
-                                    state.cursor = start;
-                                    state.selection_anchor = None;
-                                    state.completion_prefix = None;
-                                }
-                            }
-                        }
-                        KeyCode::Delete => {
-                            if !state.delete_selection() {
-                                if let Some(character) = state.input[state.cursor..].chars().next() {
-                                    let end = state.cursor + character.len_utf8();
-                                    state.input.replace_range(state.cursor..end, "");
-                                    state.selection_anchor = None;
-                                    state.completion_prefix = None;
-                                }
-                            }
-                        }
+                        KeyCode::Backspace => state.backspace(),
+                        KeyCode::Delete => state.delete(),
                         KeyCode::Tab => apply_completion(&mut state, &config, true),
                         KeyCode::BackTab => apply_completion(&mut state, &config, false),
                         KeyCode::Char(character) => {
@@ -624,7 +642,7 @@ Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. T
 Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
 Blocks: Ctrl+O toggles all tool calls; Ctrl+T toggles all thinking blocks, including new blocks.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
-Attachments: Ctrl+V pastes clipboard text, images, or file paths.\n\
+Attachments: Ctrl+V pastes clipboard text, images, or file paths; Backspace/Delete removes a marker.\n\
 Extensions: /skills lists Agent Skills; /mcp lists MCP servers and tools.\n\
 Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+Q or /quit exits.\n",
             );
@@ -823,6 +841,35 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             user: Color::Rgb(124, 58, 237),
         },
     }
+}
+
+fn attachment_marker(attachment: &Attachment) -> String {
+    let kind = match attachment.kind {
+        AttachmentKind::Image => "image",
+        AttachmentKind::Document => "document",
+    };
+    format!("[{kind}: {}]", attachment.name)
+}
+
+fn composer_line(state: &UiState, palette: &TerminalPalette) -> Line<'static> {
+    let mut spans = vec![Span::raw("> ".to_string())];
+    for attachment in &state.attachments {
+        spans.push(Span::styled(
+            format!("{} ", attachment_marker(attachment)),
+            Style::default().fg(palette.accent),
+        ));
+    }
+    if let Some((start, end)) = state.selection_range() {
+        spans.push(Span::raw(state.input[..start].to_string()));
+        spans.push(Span::styled(
+            state.input[start..end].to_string(),
+            Style::default().add_modifier(Modifier::REVERSED),
+        ));
+        spans.push(Span::raw(state.input[end..].to_string()));
+    } else {
+        spans.push(Span::raw(state.input.clone()));
+    }
+    Line::from(spans)
 }
 
 fn push_entry(
@@ -1092,18 +1139,7 @@ fn draw(
                 palette.accent,
             )
         } else {
-            let mut spans = vec![Span::raw("> ".to_string())];
-            if let Some((start, end)) = state.selection_range() {
-                spans.push(Span::raw(state.input[..start].to_string()));
-                spans.push(Span::styled(
-                    state.input[start..end].to_string(),
-                    Style::default().add_modifier(Modifier::REVERSED),
-                ));
-                spans.push(Span::raw(state.input[end..].to_string()));
-            } else {
-                spans.push(Span::raw(state.input.clone()));
-            }
-            (Text::from(Line::from(spans)), palette.text)
+            (Text::from(composer_line(state, &palette)), palette.text)
         };
         frame.render_widget(
             Paragraph::new(composer)
@@ -1113,7 +1149,15 @@ fn draw(
         );
         if state.pending.is_none() && state.picker.is_none() {
             let text_width = chunks[2].width.saturating_sub(2).max(1) as usize;
-            let cursor_width = UnicodeWidthStr::width(&state.input[..state.cursor]);
+            let attachment_width = state
+                .attachments
+                .iter()
+                .map(|attachment| {
+                    UnicodeWidthStr::width(attachment_marker(attachment).as_str()) + 1
+                })
+                .sum::<usize>();
+            let cursor_width =
+                attachment_width + UnicodeWidthStr::width(&state.input[..state.cursor]);
             let row = cursor_width / text_width;
             let column = cursor_width % text_width;
             if row < chunks[2].height as usize {
@@ -1227,6 +1271,33 @@ mod tests {
         assert_eq!(state.selection_range(), Some((3, 5)));
         assert!(state.delete_selection());
         assert_eq!(state.input, "α ");
+    }
+
+    #[test]
+    fn attachment_markers_are_visible_and_deletable() {
+        let mut state = UiState::new();
+        let attachment = Attachment {
+            path: PathBuf::from("clipboard"),
+            name: "clipboard.txt".into(),
+            kind: AttachmentKind::Document,
+            media_type: "text/plain".into(),
+            text: Some("copied text".into()),
+            data: None,
+        };
+        state.attachments.push(attachment.clone());
+        let palette = terminal_palette(UiTheme::Dark);
+        let rendered = composer_line(&state, &palette)
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(rendered.contains("[document: clipboard.txt]"));
+
+        state.backspace();
+        assert!(state.attachments.is_empty());
+        state.attachments.push(attachment);
+        state.delete();
+        assert!(state.attachments.is_empty());
     }
 
     #[test]

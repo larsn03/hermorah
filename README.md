@@ -87,6 +87,7 @@ The composer has a real cursor and supports:
 - **Ctrl+Shift+Left / Ctrl+Shift+Right**: select the previous or next word.
 - **Left / Right / Home / End**: move by character or line.
 - **Backspace / Delete**: delete the selection, or delete before or at the cursor.
+  With no text character at the cursor, they remove the latest attachment marker.
 - **Typing with a selection**: replace the selected text.
 - **Ctrl+A / Ctrl+E**: jump to the start or end.
 - **Ctrl+W / Ctrl+U / Ctrl+K**: delete the previous word, text before the cursor,
@@ -107,6 +108,9 @@ Press **Ctrl+V** to paste the system clipboard as an attachment. Copied images
 are converted to PNG; copied UTF-8 text becomes a plain-text document. If the
 clipboard contains a path to an existing photo or document, that file is loaded
 instead. Repeat **Ctrl+V** to attach more content before sending the message.
+Each pending item appears inline in the composer as an `[image: ...]` or
+`[document: ...]` marker. With no text character at the cursor, **Backspace** or
+**Delete** removes the most recently added marker and its attachment.
 Attachments are limited to 4 MiB each, are stored with the session message, and
 are serialized as image/document content for providers that support them. UTF-8
 documents are sent as text; images and binary documents are base64 encoded.

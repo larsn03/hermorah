@@ -113,10 +113,12 @@ The v1 tool set is intentionally small:
 
 File and clipboard attachments are limited to 4 MiB. The terminal's **Ctrl+V**
 pastes clipboard images as PNG, clipboard text as a plain-text document, and a
-clipboard path to an existing file as that attachment. Images and binary
-documents use base64, while UTF-8 documents retain text. Attachments are
-persisted with their message and serialized using provider-specific multimodal
-content.
+clipboard path to an existing file as that attachment. The composer displays
+each pending item inline as an `[image: ...]` or `[document: ...]` marker. When
+there is no text character at the cursor, Backspace or Delete removes the most
+recent marker and its attachment. Images and binary documents use base64, while
+UTF-8 documents retain text. Attachments are persisted with their message and
+serialized using provider-specific multimodal content.
 
 Agent Skills follow the `SKILL.md` directory convention. Project, user, state,
 and Pi-compatible roots are searched recursively, and YAML frontmatter supplies
