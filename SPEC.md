@@ -246,7 +246,9 @@ prompts. It uses the terminal emulator's own background instead of painting a
 separate RGB canvas; the light/dark configuration controls foreground styling.
 Arrow keys, page keys, mouse-wheel events, and Ctrl+Home/End scroll the wrapped
 transcript; new output follows the bottom until the user scrolls away. Ctrl+O
-and Ctrl+T each collapse or expand all thinking and tool blocks together. The
+collapses or expands all tool calls, while Ctrl+T collapses or expands all
+thinking blocks. Both settings apply to blocks created after the toggle as well
+as existing blocks. The
 unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
 Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
 `/skills`, `/mcp`, `/help`, `/doctor`, and `/quit`. `Ctrl+V` pastes a clipboard
@@ -266,8 +268,9 @@ rounded clipping contain full-width child panels, with rounded sidebar/titlebar
 elements and a matching native client-corner hint. A custom client-side titlebar
 provides dragging, double-click zoom, minimize, maximize, close, and a right-click
 window menu. Violet accents remain part of Hermorah's own visual identity. The
-conversation supports native vertical scrolling and a clickable **Toggle all
-blocks** control for collapsing or expanding tool and thinking blocks together. The interface supports
+conversation supports native vertical scrolling and clickable controls for
+collapsing or expanding all tool calls and all thinking blocks, including new
+entries. The interface supports
 streaming answers, tool details, diffs, permission dialogs,
 settings, and keyboard/mouse interaction through native GPUI views.
 

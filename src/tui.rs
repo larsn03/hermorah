@@ -20,7 +20,6 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
     Terminal,
 };
-use std::collections::HashSet;
 use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,8 +58,8 @@ struct UiState {
     cursor: usize,
     selection_anchor: Option<usize>,
     completion_prefix: Option<String>,
-    collapsed_tools: HashSet<String>,
-    collapsed_thinking: HashSet<u64>,
+    collapse_all_tools: bool,
+    collapse_all_thinking: bool,
     scroll_offset: usize,
     scroll_max: usize,
     scroll_page: usize,
@@ -81,8 +80,8 @@ impl UiState {
             cursor: 0,
             selection_anchor: None,
             completion_prefix: None,
-            collapsed_tools: HashSet::new(),
-            collapsed_thinking: HashSet::new(),
+            collapse_all_tools: false,
+            collapse_all_thinking: false,
             scroll_offset: 0,
             scroll_max: 0,
             scroll_page: 1,
@@ -135,33 +134,22 @@ impl UiState {
         self.completion_prefix = None;
     }
 
-    fn toggle_all_blocks(&mut self) {
-        let mut tool_ids = Vec::new();
-        let mut thinking_ids = Vec::new();
-        for entry in self.transcript.entries() {
-            match entry {
-                TranscriptEntry::Tool { id, .. } => tool_ids.push(id.clone()),
-                TranscriptEntry::Thinking { id, .. } => thinking_ids.push(*id),
-                _ => {}
-            }
-        }
-        if tool_ids.is_empty() && thinking_ids.is_empty() {
-            self.status = "No blocks to collapse.".into();
-            return;
-        }
-        let all_collapsed = tool_ids.iter().all(|id| self.collapsed_tools.contains(id))
-            && thinking_ids
-                .iter()
-                .all(|id| self.collapsed_thinking.contains(id));
-        if all_collapsed {
-            self.collapsed_tools.clear();
-            self.collapsed_thinking.clear();
-            self.status = "All blocks expanded.".into();
+    fn toggle_tool_blocks(&mut self) {
+        self.collapse_all_tools = !self.collapse_all_tools;
+        self.status = if self.collapse_all_tools {
+            "Tool calls collapsed, including new calls.".into()
         } else {
-            self.collapsed_tools.extend(tool_ids);
-            self.collapsed_thinking.extend(thinking_ids);
-            self.status = "All blocks collapsed.".into();
-        }
+            "Tool calls expanded.".into()
+        };
+    }
+
+    fn toggle_thinking_blocks(&mut self) {
+        self.collapse_all_thinking = !self.collapse_all_thinking;
+        self.status = if self.collapse_all_thinking {
+            "Thinking blocks collapsed, including new blocks.".into()
+        } else {
+            "Thinking blocks expanded.".into()
+        };
     }
 
     fn scroll_up(&mut self, amount: usize) {
@@ -451,7 +439,8 @@ async fn event_loop(
                                 state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
-                            KeyCode::Char('o') | KeyCode::Char('t') => state.toggle_all_blocks(),
+                            KeyCode::Char('o') => state.toggle_tool_blocks(),
+                            KeyCode::Char('t') => state.toggle_thinking_blocks(),
                             KeyCode::Home => state.scroll_to_top(),
                             KeyCode::End => state.scroll_to_bottom(),
                             _ => {}
@@ -633,7 +622,7 @@ async fn handle_command(
 Editing: arrows, Home/End, Backspace/Delete, Ctrl+←/→ words, Ctrl+A/E line, Ctrl+W/U/K delete.\n\
 Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. Typing replaces a selection.\n\
 Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
-Blocks: Ctrl+O or Ctrl+T collapses/expands all thinking and tool blocks.\n\
+Blocks: Ctrl+O toggles all tool calls; Ctrl+T toggles all thinking blocks, including new blocks.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
 Attachments: Ctrl+V pastes clipboard text, images, or file paths.\n\
 Extensions: /skills lists Agent Skills; /mcp lists MCP servers and tools.\n\
@@ -894,8 +883,8 @@ fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>,
                 TranscriptEntry::Assistant { text } => {
                     push_entry(&mut lines, "hermorah", text, palette.accent, palette.text);
                 }
-                TranscriptEntry::Thinking { id, text } => {
-                    let collapsed = state.collapsed_thinking.contains(id);
+                TranscriptEntry::Thinking { text, .. } => {
+                    let collapsed = state.collapse_all_thinking;
                     let label = if collapsed {
                         "[+] thinking"
                     } else {
@@ -910,13 +899,12 @@ fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>,
                     );
                 }
                 TranscriptEntry::Tool {
-                    id,
                     name,
                     arguments,
                     result,
                     ..
                 } => {
-                    let collapsed = state.collapsed_tools.contains(id);
+                    let collapsed = state.collapse_all_tools;
                     if collapsed {
                         let status = match result {
                             Some(result) if result.success => "ok",
@@ -1141,7 +1129,7 @@ fn draw(
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
             if candidates.is_empty() {
-                "Tab completes  ·  ↑/↓ scroll  ·  Ctrl+O/T all blocks".into()
+                "Tab completes  ·  ↑/↓ scroll  ·  Ctrl+O tools · Ctrl+T thinking".into()
             } else {
                 format!("Tab / Shift+Tab:  {}", candidates.join("  "))
             }
@@ -1165,7 +1153,7 @@ fn draw(
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
-                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T all blocks  ·  Ctrl+V attach  ·  Ctrl+Q quit"
+                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O tools · Ctrl+T thinking  ·  Ctrl+V attach  ·  Ctrl+Q quit"
                     .to_string(),
                 Style::default().fg(palette.muted),
             )]),
@@ -1242,20 +1230,48 @@ mod tests {
     }
 
     #[test]
-    fn thinking_and_tool_blocks_toggle_together() {
+    fn thinking_and_tool_blocks_toggle_independently_and_include_new_blocks() {
         let mut state = UiState::new();
+        let rendered = |state: &UiState| {
+            let (text, _) = transcript_text(state, terminal_palette(UiTheme::Dark));
+            text.lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        state.toggle_thinking_blocks();
+        assert!(state.collapse_all_thinking);
+        assert!(!state.collapse_all_tools);
+
         state.transcript.thinking_delta("reasoning");
         state.transcript.tool_started(&ToolCall::new(
             "call-1",
             "read",
             serde_json::json!({"path": "note.txt"}),
         ));
-        state.toggle_all_blocks();
-        assert_eq!(state.collapsed_thinking.len(), 1);
-        assert_eq!(state.collapsed_tools.len(), 1);
-        state.toggle_all_blocks();
-        assert!(state.collapsed_thinking.is_empty());
-        assert!(state.collapsed_tools.is_empty());
+        assert!(state.collapse_all_thinking);
+        assert!(!state.collapse_all_tools);
+        let output = rendered(&state);
+        assert!(output.contains("[+] thinking"));
+        assert!(output.contains("[-] tool"));
+        assert!(!output.contains("reasoning"));
+
+        state.toggle_tool_blocks();
+        assert!(state.collapse_all_tools);
+        assert!(rendered(&state).contains("[+] tool"));
+        state.toggle_thinking_blocks();
+        assert!(!state.collapse_all_thinking);
+        assert!(state.collapse_all_tools);
+        assert!(rendered(&state).contains("[-] thinking"));
+        state.toggle_tool_blocks();
+        assert!(!state.collapse_all_tools);
+        assert!(rendered(&state).contains("[-] tool"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::session::SessionStore;
 #[cfg(feature = "desktop")]
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[cfg(feature = "desktop")]
@@ -161,8 +161,8 @@ struct DesktopView {
     events_tx: mpsc::UnboundedSender<Event>,
     sessions: Vec<SessionSummary>,
     transcript: Transcript,
-    collapsed_tools: HashSet<String>,
-    collapsed_thinking: HashSet<u64>,
+    collapse_all_tools: bool,
+    collapse_all_thinking: bool,
     active_session: String,
     input: String,
     workspace_input: String,
@@ -211,8 +211,8 @@ impl DesktopView {
             events_tx,
             sessions,
             transcript: Transcript::new(),
-            collapsed_tools: HashSet::new(),
-            collapsed_thinking: HashSet::new(),
+            collapse_all_tools: false,
+            collapse_all_thinking: false,
             active_session,
             input: String::new(),
             workspace_input: String::new(),
@@ -255,33 +255,23 @@ impl DesktopView {
         }
     }
 
-    fn toggle_all_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let mut tool_ids = Vec::new();
-        let mut thinking_ids = Vec::new();
-        for entry in self.transcript.entries() {
-            match entry {
-                TranscriptEntry::Tool { id, .. } => tool_ids.push(id.clone()),
-                TranscriptEntry::Thinking { id, .. } => thinking_ids.push(*id),
-                _ => {}
-            }
-        }
-        if tool_ids.is_empty() && thinking_ids.is_empty() {
-            self.status = "No blocks to collapse.".into();
+    fn toggle_tool_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.collapse_all_tools = !self.collapse_all_tools;
+        self.status = if self.collapse_all_tools {
+            "Tool calls collapsed, including new calls.".into()
         } else {
-            let all_collapsed = tool_ids.iter().all(|id| self.collapsed_tools.contains(id))
-                && thinking_ids
-                    .iter()
-                    .all(|id| self.collapsed_thinking.contains(id));
-            if all_collapsed {
-                self.collapsed_tools.clear();
-                self.collapsed_thinking.clear();
-                self.status = "All blocks expanded.".into();
-            } else {
-                self.collapsed_tools.extend(tool_ids);
-                self.collapsed_thinking.extend(thinking_ids);
-                self.status = "All blocks collapsed.".into();
-            }
-        }
+            "Tool calls expanded.".into()
+        };
+        cx.notify();
+    }
+
+    fn toggle_thinking_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.collapse_all_thinking = !self.collapse_all_thinking;
+        self.status = if self.collapse_all_thinking {
+            "Thinking blocks collapsed, including new blocks.".into()
+        } else {
+            "Thinking blocks expanded.".into()
+        };
         cx.notify();
     }
 
@@ -324,8 +314,8 @@ impl DesktopView {
                 self.active_session = runtime.session_id().to_string();
                 self.runtime = Arc::new(runtime);
                 self.transcript = Transcript::new();
-                self.collapsed_tools.clear();
-                self.collapsed_thinking.clear();
+                self.collapse_all_tools = false;
+                self.collapse_all_thinking = false;
                 self.status = "New chat ready".into();
             }
             Err(error) => self.transcript.error(format!("Error: {error}")),
@@ -353,8 +343,8 @@ impl DesktopView {
                         self.active_session = runtime.session_id().to_string();
                         self.runtime = Arc::new(runtime);
                         self.transcript = Transcript::new();
-                        self.collapsed_tools.clear();
-                        self.collapsed_thinking.clear();
+                        self.collapse_all_tools = false;
+                        self.collapse_all_thinking = false;
                         self.status = "Workspace selected".into();
                     }
                     Err(error) => self.transcript.error(format!("Error: {error}")),
@@ -406,8 +396,8 @@ impl DesktopView {
                 self.workspace = self.runtime.workspace().cloned();
                 self.active_session = session.session_id.clone();
                 self.transcript = Transcript::new();
-                self.collapsed_tools.clear();
-                self.collapsed_thinking.clear();
+                self.collapse_all_tools = false;
+                self.collapse_all_thinking = false;
                 self.transcript
                     .notice(format!("Resumed session {}.", session.session_id));
                 self.status = "Session resumed".into();
@@ -660,8 +650,8 @@ impl DesktopView {
                 conversation = conversation.child(render_transcript_entry(
                     entry,
                     palette,
-                    &self.collapsed_tools,
-                    &self.collapsed_thinking,
+                    self.collapse_all_tools,
+                    self.collapse_all_thinking,
                 ));
             }
         }
@@ -824,12 +814,21 @@ impl Render for DesktopView {
                             .gap_2()
                             .child(
                                 div()
-                                    .id("toggle-blocks")
+                                    .id("toggle-tools")
                                     .text_xs()
                                     .text_color(palette.accent)
                                     .cursor_pointer()
-                                    .child("Toggle all blocks")
-                                    .on_click(cx.listener(Self::toggle_all_blocks)),
+                                    .child("Toggle tool calls")
+                                    .on_click(cx.listener(Self::toggle_tool_blocks)),
+                            )
+                            .child(
+                                div()
+                                    .id("toggle-thinking")
+                                    .text_xs()
+                                    .text_color(palette.accent)
+                                    .cursor_pointer()
+                                    .child("Toggle thinking blocks")
+                                    .on_click(cx.listener(Self::toggle_thinking_blocks)),
                             ),
                     )
                     .child(
@@ -920,8 +919,8 @@ impl Render for DesktopView {
 fn render_transcript_entry(
     entry: &TranscriptEntry,
     palette: DesktopPalette,
-    collapsed_tools: &HashSet<String>,
-    collapsed_thinking: &HashSet<u64>,
+    collapsed_tools: bool,
+    collapsed_thinking: bool,
 ) -> impl IntoElement {
     let mut card = div().flex().flex_col().gap_1().p_2();
     match entry {
@@ -945,8 +944,8 @@ fn render_transcript_entry(
                     .child(div().child(text.clone())),
             );
         }
-        TranscriptEntry::Thinking { id, text } => {
-            let collapsed = collapsed_thinking.contains(id);
+        TranscriptEntry::Thinking { text, .. } => {
+            let collapsed = collapsed_thinking;
             let mut thinking = div().flex().flex_col().gap_1().child(
                 div()
                     .text_xs()
@@ -968,13 +967,12 @@ fn render_transcript_entry(
             card = card.child(thinking);
         }
         TranscriptEntry::Tool {
-            id,
             name,
             arguments,
             result,
             ..
         } => {
-            let collapsed = collapsed_tools.contains(id);
+            let collapsed = collapsed_tools;
             let status = match result {
                 Some(result) if result.success => "OK",
                 Some(_) => "ERROR",
