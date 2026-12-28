@@ -362,7 +362,14 @@ fn handle_anthropic_line(
                     state.content.push_str(text);
                     let _ = events.send(Event::MessageDelta { text: text.into() });
                 }
-                if let Some(arguments) = delta.get("input_json").and_then(Value::as_str) {
+                let arguments = delta.get("input_json").and_then(Value::as_str).or_else(|| {
+                    if delta.get("type").and_then(Value::as_str) == Some("input_json_delta") {
+                        delta.get("partial_json").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(arguments) = arguments {
                     if let Some(index) = state.current_tool {
                         state
                             .tools
@@ -551,5 +558,28 @@ mod tests {
         let calls = finish_tool_fragments(state.tools).unwrap();
         assert_eq!(calls[0].name, "read");
         assert_eq!(calls[0].arguments["path"], "note.txt");
+    }
+
+    #[test]
+    fn parses_llama_server_tool_argument_fragments() {
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = AnthropicStream::default();
+        handle_anthropic_line("event: content_block_start", &mut state, &events).unwrap();
+        handle_anthropic_line(
+            r#"data: {"index":0,"content_block":{"type":"tool_use","id":"call-1","name":"bash"}}"#,
+            &mut state,
+            &events,
+        )
+        .unwrap();
+        handle_anthropic_line("event: content_block_delta", &mut state, &events).unwrap();
+        handle_anthropic_line(
+            r#"data: {"index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"date\"}"}}"#,
+            &mut state,
+            &events,
+        )
+        .unwrap();
+        let calls = finish_tool_fragments(state.tools).unwrap();
+        assert_eq!(calls[0].name, "bash");
+        assert_eq!(calls[0].arguments["command"], "date");
     }
 }
