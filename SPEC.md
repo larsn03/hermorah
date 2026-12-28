@@ -252,7 +252,8 @@ separate RGB canvas; the light/dark configuration controls foreground styling.
 User and assistant messages use CommonMark/GFM parsing for headings, emphasis,
 links, code, lists, task lists, tables, quotes, footnotes, and rules. Terminal
 styles combine violet accents with the Apocryphal Archive icon's mint and gold
-colors in both themes. Arrow keys, page keys, mouse-wheel events, and Ctrl+Home/End scroll the wrapped
+colors in both themes. Markdown headings use a dedicated darker violet rather
+than the brighter general accent. Arrow keys, page keys, mouse-wheel events, and Ctrl+Home/End scroll the wrapped
 transcript; new output follows the bottom until the user scrolls away. Ctrl+O
 collapses or expands all tool calls, while Ctrl+T collapses or expands all
 thinking blocks. Both settings apply to blocks created after the toggle as well
@@ -284,7 +285,8 @@ window menu. Violet accents remain part of Hermorah's own visual identity. The
 conversation supports native vertical scrolling and clickable controls for
 collapsing or expanding all tool calls and all thinking blocks, including new
 entries. User and assistant Markdown is rendered with styled GPUI text runs,
-including emphasis, links, code, headings, and lists. The interface supports
+including emphasis, links, code, headings, and lists, with darker heading
+colors in both themes. The interface supports
 streaming answers, tool details, diffs, permission dialogs,
 settings, and keyboard/mouse interaction through native GPUI views. The
 titlebar and status area have violet separator rows, and a running turn displays

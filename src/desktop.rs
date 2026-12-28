@@ -117,6 +117,7 @@ struct DesktopPalette {
     text: Rgba,
     muted: Rgba,
     accent: Rgba,
+    heading: Rgba,
     accent_text: Rgba,
     user: Rgba,
     danger: Rgba,
@@ -137,6 +138,7 @@ fn desktop_palette(theme: UiTheme) -> DesktopPalette {
             text: rgb(0xf5f5f5),
             muted: rgb(0xa3a3a3),
             accent: rgb(0xc084fc),
+            heading: rgb(0xa855f7),
             accent_text: rgb(0x2e1065),
             user: rgb(0xa78bfa),
             danger: rgb(0xf87171),
@@ -153,6 +155,7 @@ fn desktop_palette(theme: UiTheme) -> DesktopPalette {
             text: rgb(0x262626),
             muted: rgb(0x737373),
             accent: rgb(0x7e22ce),
+            heading: rgb(0x6b21a8),
             accent_text: rgb(0xffffff),
             user: rgb(0x7c3aed),
             danger: rgb(0xb91c1c),
@@ -1014,9 +1017,8 @@ fn desktop_markdown_highlight(
         color = palette.icon_gold;
     }
     match kind {
-        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead | MarkdownLineKind::Rule => {
-            color = palette.accent
-        }
+        MarkdownLineKind::Heading(_) => color = palette.heading,
+        MarkdownLineKind::TableHead | MarkdownLineKind::Rule => color = palette.accent,
         MarkdownLineKind::CodeBlock => color = palette.icon_mint,
         MarkdownLineKind::Quote => color = palette.icon_gold,
         _ => {}
@@ -1065,8 +1067,8 @@ fn render_desktop_markdown(text: &str, palette: DesktopPalette) -> Div {
         let mut highlights = Vec::new();
         if !line.prefix.is_empty() {
             let prefix_color = match kind {
-                MarkdownLineKind::Heading(_)
-                | MarkdownLineKind::ListItem
+                MarkdownLineKind::Heading(_) => palette.heading,
+                MarkdownLineKind::ListItem
                 | MarkdownLineKind::TableHead
                 | MarkdownLineKind::Rule => palette.accent,
                 MarkdownLineKind::CodeBlock => palette.icon_mint,

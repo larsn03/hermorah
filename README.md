@@ -115,8 +115,8 @@ User and assistant messages are rendered as CommonMark with GitHub-style
 tables, task lists, footnotes, and strikethrough. Headings, emphasis, links,
 code, lists, quotes, and rules receive distinct terminal styles. The terminal
 uses the existing violet accents together with the Apocryphal Archive icon's
-mint and gold colors in both light and dark themes; tool results remain plain,
-scrollable text. The desktop uses the same parsed structure with styled GPUI
+mint and gold colors in both light and dark themes. Headings use a darker violet
+than the general accent color; tool results remain plain, scrollable text. The desktop uses the same parsed structure with styled GPUI
 text runs instead of displaying Markdown delimiters.
 
 ### Photos and documents

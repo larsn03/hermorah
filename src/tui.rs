@@ -881,6 +881,7 @@ struct TerminalPalette {
     text: Color,
     muted: Color,
     accent: Color,
+    heading: Color,
     danger: Color,
     warning: Color,
     success: Color,
@@ -895,6 +896,7 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             text: Color::Rgb(226, 232, 240),
             muted: Color::Rgb(148, 163, 184),
             accent: Color::Rgb(192, 132, 252),
+            heading: Color::Rgb(168, 85, 247),
             danger: Color::Rgb(248, 113, 113),
             warning: Color::Rgb(251, 191, 36),
             success: Color::Rgb(52, 211, 153),
@@ -906,6 +908,7 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             text: Color::Rgb(15, 23, 42),
             muted: Color::Rgb(100, 116, 139),
             accent: Color::Rgb(126, 34, 206),
+            heading: Color::Rgb(107, 33, 168),
             danger: Color::Rgb(185, 28, 28),
             warning: Color::Rgb(180, 83, 9),
             success: Color::Rgb(21, 128, 61),
@@ -986,10 +989,10 @@ fn push_entry(
 
 fn markdown_prefix_style(kind: MarkdownLineKind, palette: &TerminalPalette) -> Style {
     let color = match kind {
-        MarkdownLineKind::Heading(_)
-        | MarkdownLineKind::ListItem
-        | MarkdownLineKind::TableHead
-        | MarkdownLineKind::Rule => palette.accent,
+        MarkdownLineKind::Heading(_) => palette.heading,
+        MarkdownLineKind::ListItem | MarkdownLineKind::TableHead | MarkdownLineKind::Rule => {
+            palette.accent
+        }
         MarkdownLineKind::CodeBlock => palette.icon_mint,
         MarkdownLineKind::Quote => palette.icon_gold,
         _ => palette.muted,
@@ -1027,9 +1030,8 @@ fn markdown_span_style(
         color = palette.icon_gold;
     }
     match kind {
-        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead | MarkdownLineKind::Rule => {
-            color = palette.accent;
-        }
+        MarkdownLineKind::Heading(_) => color = palette.heading,
+        MarkdownLineKind::TableHead | MarkdownLineKind::Rule => color = palette.accent,
         MarkdownLineKind::CodeBlock => color = palette.icon_mint,
         MarkdownLineKind::Quote => color = palette.icon_gold,
         _ => {}
@@ -1605,6 +1607,7 @@ mod tests {
             .assistant_delta("# Archive\n\nA **bold** `code` [link](https://example.com).");
         for theme in [UiTheme::Dark, UiTheme::Light] {
             let palette = terminal_palette(theme);
+            assert_ne!(palette.heading, palette.accent);
             let (text, _) = transcript_text(&state, palette);
             let output = text
                 .lines
@@ -1621,7 +1624,7 @@ mod tests {
             assert!(output.contains("A bold code link (https://example.com)."));
             assert!(!output.contains("**bold**"));
             for (needle, color) in [
-                ("Archive", palette.accent),
+                ("Archive", palette.heading),
                 ("bold", palette.icon_mint),
                 ("code", palette.icon_gold),
                 ("link", palette.accent),
