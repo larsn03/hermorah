@@ -215,20 +215,26 @@ requests have a timeout.
 
 ### Terminal UI
 
-The TUI provides a header with model, workspace, active permission rules, and
-context usage; a streaming conversation; collapsible tool blocks; a multiline
-composer; and permission prompts. Slash commands include `/new`, `/resume`,
-`/permissions`, `/model`, `/compact`, `/help`, and `/doctor`. `Esc` interrupts a
-running turn. Both frontends offer the same **once**, **always**, and **deny**
-choices in permission prompts.
+The TUI provides a compact header with model and workspace, a streaming
+conversation, a multiline composer, completion hints, status, and permission
+prompts. It uses the terminal emulator's own background instead of painting a
+separate RGB canvas; the light/dark configuration controls foreground styling.
+The unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
+Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
+`/help`, and `/doctor`. `Esc` interrupts a running turn. Both frontends offer the
+same **once**, **always**, and **deny** choices in permission prompts.
 
 ### Desktop UI
 
 The desktop resembles **Claude Desktop** in information layout, not in copied
-branding: a session sidebar on the left, the conversation in the center, an
-optional context/tools panel on the right, and a prominent composer. It supports
-streaming answers, tool details, diffs, permission dialogs, settings, and
-keyboard/mouse interaction through native GPUI views.
+branding. Reference screenshots show a quiet sidebar with sessions grouped by
+folder, a mostly unframed conversation, and a rounded composer with controls
+underneath. Hermorah uses that structure with a session sidebar grouped by
+workspace, a central conversation, and a prominent composer with model and
+workspace details below it. Violet accents remain part of Hermorah's own visual
+identity. The interface supports streaming answers, tool details, diffs,
+permission dialogs, settings, and keyboard/mouse interaction through native GPUI
+views.
 
 Both interfaces use the same permission decisions and session events. Neither
 UI executes tools independently of the core.
@@ -309,6 +315,7 @@ background bash tasks, and subagents without changing the CLI contract.
 
 - Pi: [official site](https://pi.dev/) and [source repository](https://github.com/earendil-works/pi), including its [`tool_call` permission-gate API](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#tool-call-events), [`permission-gate.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/permission-gate.ts), [`plan-mode`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/plan-mode/README.md), and security documentation.
 - GPUI: [getting started](https://gpui.rs/get-started) and [repository](https://github.com/zed-industries/gpui).
+- Claude Desktop: [official desktop documentation](https://code.claude.com/docs/en/desktop), used as a layout reference rather than a source of copied artwork.
 - SearXNG: [Search API documentation](https://docs.searxng.org/dev/search_api.html).
 - Skyrim lore: [UESP — Hermaeus Mora](https://en.uesp.net/wiki/Skyrim:Hermaeus_Mora)
   and [UESP — Apocrypha](https://en.uesp.net/wiki/Skyrim:Apocrypha). UESP describes

@@ -13,7 +13,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+    widgets::{Paragraph, Wrap},
     Terminal,
 };
 use std::io::{self, Stdout};
@@ -32,6 +32,7 @@ pub async fn run(
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
     let result = event_loop(&mut terminal, config, workspace, store).await;
     crossterm::terminal::disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -577,8 +578,6 @@ fn handle_picker_key(
 
 #[derive(Clone, Copy)]
 struct TerminalPalette {
-    background: Color,
-    border: Color,
     text: Color,
     muted: Color,
     accent: Color,
@@ -591,8 +590,6 @@ struct TerminalPalette {
 fn terminal_palette(theme: UiTheme) -> TerminalPalette {
     match theme {
         UiTheme::Dark => TerminalPalette {
-            background: Color::Rgb(9, 14, 25),
-            border: Color::Rgb(51, 65, 85),
             text: Color::Rgb(226, 232, 240),
             muted: Color::Rgb(148, 163, 184),
             accent: Color::Rgb(192, 132, 252),
@@ -602,8 +599,6 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             user: Color::Rgb(167, 139, 250),
         },
         UiTheme::Light => TerminalPalette {
-            background: Color::Rgb(248, 250, 252),
-            border: Color::Rgb(203, 213, 225),
             text: Color::Rgb(15, 23, 42),
             muted: Color::Rgb(100, 116, 139),
             accent: Color::Rgb(126, 34, 206),
@@ -780,17 +775,13 @@ fn draw(
 ) -> io::Result<()> {
     terminal.draw(|frame| {
         let palette = terminal_palette(config.ui.theme);
-        frame.render_widget(
-            Block::default().style(Style::default().bg(palette.background)),
-            frame.area(),
-        );
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3),
-                Constraint::Min(3),
-                Constraint::Length(4),
+                Constraint::Length(1),
+                Constraint::Min(1),
                 Constraint::Length(2),
+                Constraint::Length(1),
                 Constraint::Length(2),
             ])
             .split(frame.area());
@@ -814,15 +805,7 @@ fn draw(
             ),
         ]));
         frame.render_widget(
-            Paragraph::new(header)
-                .style(Style::default().fg(palette.text).bg(palette.background))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(palette.border))
-                        .style(Style::default().bg(palette.background)),
-                ),
+            Paragraph::new(header).style(Style::default().fg(palette.text)),
             chunks[0],
         );
         let (body, line_count) = if let Some(sessions) = &state.picker {
@@ -830,70 +813,45 @@ fn draw(
         } else {
             transcript_text(state, palette)
         };
-        let visible_lines = chunks[1].height.saturating_sub(2) as usize;
+        let visible_lines = chunks[1].height as usize;
         let scroll = line_count
             .saturating_sub(visible_lines)
             .min(u16::MAX as usize) as u16;
         frame.render_widget(
             Paragraph::new(body)
-                .style(Style::default().fg(palette.text).bg(palette.background))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(palette.border))
-                        .title("Conversation")
-                        .style(Style::default().bg(palette.background)),
-                )
+                .style(Style::default().fg(palette.text))
                 .wrap(Wrap { trim: false })
                 .scroll((scroll, 0)),
             chunks[1],
         );
-        let (composer, composer_color, border_color, title) = if state.pending.is_some() {
+        let (composer, composer_color) = if state.pending.is_some() {
             (
                 "Permission: [1] once  [2] always  [3] deny".into(),
                 palette.warning,
-                palette.warning,
-                "Permission",
             )
         } else if state.picker.is_some() {
             (
                 "Session picker: ↑/↓ select, Enter resume, Esc cancel".into(),
                 palette.accent,
-                palette.accent,
-                "Sessions",
             )
         } else {
-            (
-                format!("> {}", state.input),
-                palette.text,
-                palette.accent,
-                "Message",
-            )
+            (format!("> {}", state.input), palette.text)
         };
         frame.render_widget(
             Paragraph::new(composer)
-                .style(Style::default().fg(composer_color).bg(palette.background))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(border_color))
-                        .title(title)
-                        .style(Style::default().bg(palette.background)),
-                )
+                .style(Style::default().fg(composer_color))
                 .wrap(Wrap { trim: false }),
             chunks[2],
         );
         if state.pending.is_none() && state.picker.is_none() {
-            let text_width = chunks[2].width.saturating_sub(4).max(1) as usize;
+            let text_width = chunks[2].width.saturating_sub(2).max(1) as usize;
             let cursor_width = UnicodeWidthStr::width(&state.input[..state.cursor]);
             let row = cursor_width / text_width;
-            let column = 2 + cursor_width % text_width;
-            if row < chunks[2].height.saturating_sub(2) as usize {
+            let column = cursor_width % text_width;
+            if row < chunks[2].height as usize {
                 frame.set_cursor_position((
-                    chunks[2].x + 1 + column as u16,
-                    chunks[2].y + 1 + row as u16,
+                    chunks[2].x + 2 + column as u16,
+                    chunks[2].y + row as u16,
                 ));
             }
         }
@@ -909,8 +867,7 @@ fn draw(
             }
         };
         frame.render_widget(
-            Paragraph::new(completion)
-                .style(Style::default().fg(palette.muted).bg(palette.background)),
+            Paragraph::new(completion).style(Style::default().fg(palette.muted)),
             chunks[3],
         );
         let status_color = if state.pending.is_some() {
@@ -932,10 +889,7 @@ fn draw(
                 Style::default().fg(palette.muted),
             )]),
         ]);
-        frame.render_widget(
-            Paragraph::new(footer).style(Style::default().bg(palette.background)),
-            chunks[4],
-        );
+        frame.render_widget(Paragraph::new(footer), chunks[4]);
     })?;
     Ok(())
 }

@@ -1,5 +1,7 @@
 use crate::config::Config;
 use crate::session::SessionStore;
+#[cfg(feature = "desktop")]
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[cfg(feature = "desktop")]
@@ -97,7 +99,6 @@ pub async fn run(
 struct DesktopPalette {
     canvas: Rgba,
     sidebar: Rgba,
-    surface: Rgba,
     surface_alt: Rgba,
     border: Rgba,
     text: Rgba,
@@ -114,31 +115,29 @@ struct DesktopPalette {
 fn desktop_palette(theme: UiTheme) -> DesktopPalette {
     match theme {
         UiTheme::Dark => DesktopPalette {
-            canvas: rgb(0x0f172a),
-            sidebar: rgb(0x111827),
-            surface: rgb(0x1e293b),
-            surface_alt: rgb(0x172033),
-            border: rgb(0x334155),
-            text: rgb(0xf8fafc),
-            muted: rgb(0x94a3b8),
+            canvas: rgb(0x191919),
+            sidebar: rgb(0x1f1f1f),
+            surface_alt: rgb(0x2a2a2a),
+            border: rgb(0x3f3f3f),
+            text: rgb(0xf5f5f5),
+            muted: rgb(0xa3a3a3),
             accent: rgb(0xc084fc),
             accent_text: rgb(0x2e1065),
-            user: rgb(0x4c1d95),
+            user: rgb(0xa78bfa),
             danger: rgb(0xf87171),
             warning: rgb(0xfbbf24),
             success: rgb(0x34d399),
         },
         UiTheme::Light => DesktopPalette {
-            canvas: rgb(0xf8fafc),
-            sidebar: rgb(0xf1f5f9),
-            surface: rgb(0xffffff),
-            surface_alt: rgb(0xf8fafc),
-            border: rgb(0xcbd5e1),
-            text: rgb(0x0f172a),
-            muted: rgb(0x64748b),
+            canvas: rgb(0xfafafa),
+            sidebar: rgb(0xf0f0f0),
+            surface_alt: rgb(0xf0f0f0),
+            border: rgb(0xd4d4d4),
+            text: rgb(0x262626),
+            muted: rgb(0x737373),
             accent: rgb(0x7e22ce),
             accent_text: rgb(0xffffff),
-            user: rgb(0xf3e8ff),
+            user: rgb(0x7c3aed),
             danger: rgb(0xb91c1c),
             warning: rgb(0xb45309),
             success: rgb(0x15803d),
@@ -421,12 +420,12 @@ impl DesktopView {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = desktop_palette(self.config.ui.theme);
         let mut sidebar = div()
-            .w(px(280.0))
+            .w(px(260.0))
             .h_full()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
+            .gap_2()
+            .p_3()
             .bg(palette.sidebar)
             .text_color(palette.text)
             .child(
@@ -434,72 +433,87 @@ impl DesktopView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(palette.accent).child("HERMORAH"))
-                    .child(div().text_size(px(20.0)).child("Local agent"))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.accent)
+                            .child("hermorah"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
                             .text_color(palette.muted)
-                            .child("One runtime · two interfaces"),
+                            .child("Local agent"),
                     ),
             )
             .child(
                 div()
                     .id("new-chat")
-                    .p_3()
+                    .p_2()
                     .rounded_md()
                     .bg(palette.accent)
                     .text_color(palette.accent_text)
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .child("New chat")
+                    .child("+  New session")
                     .on_click(cx.listener(Self::new_chat)),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.muted)
-                    .child("RECENT SESSIONS"),
-            );
-        for (index, session) in self.sessions.iter().enumerate() {
-            let selected = session.session_id == self.active_session;
-            let short_id = session.session_id.get(..8).unwrap_or(&session.session_id);
-            let workspace = session
-                .workspace
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "general chat".into());
+            .child(div().text_xs().text_color(palette.muted).child("SESSIONS"));
+        if self.sessions.is_empty() {
             sidebar = sidebar.child(
                 div()
-                    .id(("session", index))
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(palette.border)
-                    .bg(if selected {
-                        palette.surface_alt
-                    } else {
-                        palette.surface
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .cursor_pointer()
-                    .child(
+                    .text_sm()
+                    .text_color(palette.muted)
+                    .child("No saved sessions"),
+            );
+        } else {
+            let mut groups: BTreeMap<String, Vec<(usize, &SessionSummary)>> = BTreeMap::new();
+            for (index, session) in self.sessions.iter().enumerate() {
+                let workspace = session
+                    .workspace
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "general chat".into());
+                groups.entry(workspace).or_default().push((index, session));
+            }
+            for (workspace, sessions) in groups {
+                sidebar = sidebar.child(div().text_xs().text_color(palette.muted).child(workspace));
+                for (index, session) in sessions {
+                    let selected = session.session_id == self.active_session;
+                    let short_id = session.session_id.get(..8).unwrap_or(&session.session_id);
+                    sidebar = sidebar.child(
                         div()
+                            .id(("session", index))
+                            .p_2()
+                            .rounded_md()
+                            .bg(if selected {
+                                palette.surface_alt
+                            } else {
+                                palette.sidebar
+                            })
                             .flex()
-                            .justify_between()
-                            .child(div().text_sm().child(short_id.to_string()))
+                            .flex_col()
+                            .gap_1()
+                            .cursor_pointer()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(palette.muted)
-                                    .child(format_session_date(&session.created_at)),
+                                    .flex()
+                                    .justify_between()
+                                    .child(div().text_sm().child(short_id.to_string()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child(format_session_date(&session.created_at)),
+                                    ),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.resume_index(index, cx)),
                             ),
-                    )
-                    .child(div().text_xs().text_color(palette.muted).child(workspace))
-                    .on_click(cx.listener(move |this, _, _, cx| this.resume_index(index, cx))),
-            );
+                    );
+                }
+            }
         }
         sidebar
     }
@@ -571,8 +585,8 @@ impl Render for DesktopView {
         };
         let permission = if let Some(request) = &self.pending {
             div()
-                .rounded_lg()
-                .p_3()
+                .rounded_md()
+                .p_2()
                 .border_1()
                 .border_color(palette.warning)
                 .bg(palette.surface_alt)
@@ -626,8 +640,8 @@ impl Render for DesktopView {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .p_4()
+                    .gap_2()
+                    .p_3()
                     .child(
                         div()
                             .flex()
@@ -640,24 +654,24 @@ impl Render for DesktopView {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(palette.muted)
-                                            .child("CONVERSATION"),
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(workspace_label.clone()),
                                     )
-                                    .child(div().text_sm().child(format!(
-                                        "{} · {}",
-                                        self.config.model, workspace_label
-                                    ))),
+                                    .child(
+                                        div().text_xs().text_color(palette.muted).child(format!(
+                                            "{} · Local session",
+                                            self.config.model
+                                        )),
+                                    ),
                             )
                             .child(
                                 div()
                                     .id("choose-workspace")
-                                    .p_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(palette.border)
+                                    .text_sm()
+                                    .text_color(palette.accent)
                                     .cursor_pointer()
-                                    .child("Choose workspace")
+                                    .child("Change folder")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.workspace_input = this
                                             .workspace
@@ -673,11 +687,7 @@ impl Render for DesktopView {
                         div()
                             .flex_1()
                             .overflow_hidden()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(palette.border)
-                            .bg(palette.surface)
-                            .p_4()
+                            .p_2()
                             .child(self.render_transcript(palette)),
                     )
                     .child(permission)
@@ -685,9 +695,9 @@ impl Render for DesktopView {
                         div()
                             .rounded_lg()
                             .border_1()
-                            .border_color(palette.accent)
+                            .border_color(palette.border)
                             .bg(palette.surface_alt)
-                            .p_3()
+                            .p_2()
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -712,13 +722,25 @@ impl Render for DesktopView {
                                                     this.on_key(event, cx);
                                                 },
                                             ))
-                                            .p_3()
-                                            .rounded_md()
-                                            .bg(palette.canvas)
+                                            .p_2()
                                             .text_color(palette.text)
                                             .child(composer_value),
                                     )
                                     .child(button(send_label, cx.listener(Self::send), palette)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .child(div().text_xs().text_color(palette.muted).child(
+                                        format!("{} · {}", self.config.model, workspace_label),
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(palette.muted)
+                                            .child("Enter to send · Esc to interrupt"),
+                                    ),
                             ),
                     )
                     .child(
@@ -735,7 +757,7 @@ impl Render for DesktopView {
                                 div()
                                     .text_xs()
                                     .text_color(palette.muted)
-                                    .child("Enter to send · Esc to interrupt"),
+                                    .child("Shared runtime · local sessions"),
                             ),
                     ),
             )
@@ -744,25 +766,20 @@ impl Render for DesktopView {
 
 #[cfg(feature = "desktop")]
 fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> impl IntoElement {
-    let mut card = div()
-        .rounded_lg()
-        .p_3()
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.surface_alt);
+    let mut card = div().flex().flex_col().gap_1().p_2();
     match entry {
         TranscriptEntry::User { text } => {
-            card = card.bg(palette.user).child(
+            card = card.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(palette.accent).child("YOU"))
+                    .child(div().text_xs().text_color(palette.user).child("YOU"))
                     .child(div().child(text.clone())),
             );
         }
         TranscriptEntry::Assistant { text } => {
-            card = card.bg(palette.surface).child(
+            card = card.child(
                 div()
                     .flex()
                     .flex_col()
@@ -777,7 +794,7 @@ fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> 
             result,
             ..
         } => {
-            card = card.child(
+            card = card.rounded_md().bg(palette.surface_alt).child(
                 div()
                     .flex()
                     .flex_col()
@@ -828,23 +845,28 @@ fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> 
             }
         }
         TranscriptEntry::Permission { request } => {
-            card = card.border_color(palette.warning).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.warning)
-                            .child("PERMISSION REQUIRED"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(format!("{} · {}", request.call.name, request.reason)),
-                    ),
-            );
+            card = card
+                .rounded_md()
+                .border_1()
+                .border_color(palette.warning)
+                .bg(palette.surface_alt)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.warning)
+                                .child("PERMISSION REQUIRED"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("{} · {}", request.call.name, request.reason)),
+                        ),
+                );
             if let Some(preview) = &request.preview {
                 card = card.child(
                     div()
@@ -855,7 +877,7 @@ fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> 
             }
         }
         TranscriptEntry::Notice { text } => {
-            card = card.bg(palette.canvas).border_color(palette.canvas).child(
+            card = card.child(
                 div()
                     .text_sm()
                     .text_color(palette.muted)
@@ -863,14 +885,19 @@ fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> 
             );
         }
         TranscriptEntry::Error { text } => {
-            card = card.border_color(palette.danger).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xs().text_color(palette.danger).child("ERROR"))
-                    .child(div().text_sm().child(text.clone())),
-            );
+            card = card
+                .rounded_md()
+                .border_1()
+                .border_color(palette.danger)
+                .bg(palette.surface_alt)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_xs().text_color(palette.danger).child("ERROR"))
+                        .child(div().text_sm().child(text.clone())),
+                );
         }
     }
     card
