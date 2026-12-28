@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::session::SessionStore;
 #[cfg(feature = "desktop")]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 #[cfg(feature = "desktop")]
@@ -161,6 +161,8 @@ struct DesktopView {
     events_tx: mpsc::UnboundedSender<Event>,
     sessions: Vec<SessionSummary>,
     transcript: Transcript,
+    collapsed_tools: HashSet<String>,
+    collapsed_thinking: HashSet<u64>,
     active_session: String,
     input: String,
     workspace_input: String,
@@ -209,6 +211,8 @@ impl DesktopView {
             events_tx,
             sessions,
             transcript: Transcript::new(),
+            collapsed_tools: HashSet::new(),
+            collapsed_thinking: HashSet::new(),
             active_session,
             input: String::new(),
             workspace_input: String::new(),
@@ -224,6 +228,7 @@ impl DesktopView {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::MessageDelta { text } => self.transcript.assistant_delta(&text),
+            Event::ThinkingDelta { text } => self.transcript.thinking_delta(&text),
             Event::ToolStarted { call } => self.transcript.tool_started(&call),
             Event::ToolFinished { result } => self.transcript.tool_finished(&result),
             Event::PermissionRequested { request } => {
@@ -248,6 +253,50 @@ impl DesktopView {
             }
             Event::Info { message } => self.transcript.notice(message),
         }
+    }
+
+    fn toggle_tool_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ids = self
+            .transcript
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Tool { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            self.status = "No tool calls to collapse.".into();
+        } else if ids.iter().all(|id| self.collapsed_tools.contains(id)) {
+            self.collapsed_tools.clear();
+            self.status = "Tool calls expanded.".into();
+        } else {
+            self.collapsed_tools.extend(ids);
+            self.status = "Tool calls collapsed.".into();
+        }
+        cx.notify();
+    }
+
+    fn toggle_thinking_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ids = self
+            .transcript
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Thinking { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            self.status = "No thinking blocks to collapse.".into();
+        } else if ids.iter().all(|id| self.collapsed_thinking.contains(id)) {
+            self.collapsed_thinking.clear();
+            self.status = "Thinking blocks expanded.".into();
+        } else {
+            self.collapsed_thinking.extend(ids);
+            self.status = "Thinking blocks collapsed.".into();
+        }
+        cx.notify();
     }
 
     fn send(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -289,6 +338,8 @@ impl DesktopView {
                 self.active_session = runtime.session_id().to_string();
                 self.runtime = Arc::new(runtime);
                 self.transcript = Transcript::new();
+                self.collapsed_tools.clear();
+                self.collapsed_thinking.clear();
                 self.status = "New chat ready".into();
             }
             Err(error) => self.transcript.error(format!("Error: {error}")),
@@ -316,6 +367,8 @@ impl DesktopView {
                         self.active_session = runtime.session_id().to_string();
                         self.runtime = Arc::new(runtime);
                         self.transcript = Transcript::new();
+                        self.collapsed_tools.clear();
+                        self.collapsed_thinking.clear();
                         self.status = "Workspace selected".into();
                     }
                     Err(error) => self.transcript.error(format!("Error: {error}")),
@@ -367,6 +420,8 @@ impl DesktopView {
                 self.workspace = self.runtime.workspace().cloned();
                 self.active_session = session.session_id.clone();
                 self.transcript = Transcript::new();
+                self.collapsed_tools.clear();
+                self.collapsed_thinking.clear();
                 self.transcript
                     .notice(format!("Resumed session {}.", session.session_id));
                 self.status = "Session resumed".into();
@@ -615,7 +670,12 @@ impl DesktopView {
                 );
         } else {
             for entry in self.transcript.entries() {
-                conversation = conversation.child(render_transcript_entry(entry, palette));
+                conversation = conversation.child(render_transcript_entry(
+                    entry,
+                    palette,
+                    &self.collapsed_tools,
+                    &self.collapsed_thinking,
+                ));
             }
         }
         conversation
@@ -768,8 +828,33 @@ impl Render for DesktopView {
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("toggle-tools")
+                                    .text_xs()
+                                    .text_color(palette.accent)
+                                    .cursor_pointer()
+                                    .child("Toggle tool blocks")
+                                    .on_click(cx.listener(Self::toggle_tool_blocks)),
+                            )
+                            .child(
+                                div()
+                                    .id("toggle-thinking")
+                                    .text_xs()
+                                    .text_color(palette.accent)
+                                    .cursor_pointer()
+                                    .child("Toggle thinking blocks")
+                                    .on_click(cx.listener(Self::toggle_thinking_blocks)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("conversation-scroll")
                             .flex_1()
-                            .overflow_hidden()
+                            .overflow_y_scroll()
                             .p_2()
                             .child(self.render_transcript(palette)),
                     )
@@ -849,7 +934,12 @@ impl Render for DesktopView {
 }
 
 #[cfg(feature = "desktop")]
-fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> impl IntoElement {
+fn render_transcript_entry(
+    entry: &TranscriptEntry,
+    palette: DesktopPalette,
+    collapsed_tools: &HashSet<String>,
+    collapsed_thinking: &HashSet<u64>,
+) -> impl IntoElement {
     let mut card = div().flex().flex_col().gap_1().p_2();
     match entry {
         TranscriptEntry::User { text } => {
@@ -872,59 +962,91 @@ fn render_transcript_entry(entry: &TranscriptEntry, palette: DesktopPalette) -> 
                     .child(div().child(text.clone())),
             );
         }
+        TranscriptEntry::Thinking { id, text } => {
+            let collapsed = collapsed_thinking.contains(id);
+            let mut thinking = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .child(if collapsed {
+                        "THINKING · COLLAPSED"
+                    } else {
+                        "THINKING"
+                    }),
+            );
+            if !collapsed {
+                thinking = thinking.child(
+                    div()
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(text.clone()),
+                );
+            }
+            card = card.child(thinking);
+        }
         TranscriptEntry::Tool {
+            id,
             name,
             arguments,
             result,
             ..
         } => {
-            card = card.rounded_md().bg(palette.surface_alt).child(
+            let collapsed = collapsed_tools.contains(id);
+            let status = match result {
+                Some(result) if result.success => "OK",
+                Some(_) => "ERROR",
+                None => "RUNNING",
+            };
+            let mut tool = div().flex().flex_col().gap_1().child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.muted)
-                            .child(format!("TOOL · {name}")),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(palette.muted)
-                            .child(arguments.clone()),
-                    ),
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .child(if collapsed {
+                        format!("TOOL · {name} · {status} · COLLAPSED")
+                    } else {
+                        format!("TOOL · {name}")
+                    }),
             );
-            if let Some(result) = result {
-                card = card.child(
+            if !collapsed {
+                tool = tool.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(if result.success {
-                                    palette.success
-                                } else {
-                                    palette.danger
-                                })
-                                .child(if result.success {
-                                    "RESULT · OK"
-                                } else {
-                                    "RESULT · ERROR"
-                                }),
-                        )
-                        .child(div().text_sm().child(result.content.clone())),
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(arguments.clone()),
                 );
-                if let Some(diff) = &result.diff {
+            }
+            card = card.rounded_md().bg(palette.surface_alt).child(tool);
+            if !collapsed {
+                if let Some(result) = result {
                     card = card.child(
                         div()
-                            .text_sm()
-                            .text_color(palette.muted)
-                            .child(diff.clone()),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if result.success {
+                                        palette.success
+                                    } else {
+                                        palette.danger
+                                    })
+                                    .child(if result.success {
+                                        "RESULT · OK"
+                                    } else {
+                                        "RESULT · ERROR"
+                                    }),
+                            )
+                            .child(div().text_sm().child(result.content.clone())),
                     );
+                    if let Some(diff) = &result.diff {
+                        card = card.child(
+                            div()
+                                .text_sm()
+                                .text_color(palette.muted)
+                                .child(diff.clone()),
+                        );
+                    }
                 }
             }
         }

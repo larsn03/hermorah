@@ -11,6 +11,10 @@ pub enum TranscriptEntry {
     Assistant {
         text: String,
     },
+    Thinking {
+        id: u64,
+        text: String,
+    },
     Tool {
         id: String,
         name: String,
@@ -32,6 +36,7 @@ pub enum TranscriptEntry {
 pub struct Transcript {
     entries: Vec<TranscriptEntry>,
     assistant_open: bool,
+    next_thinking_id: u64,
 }
 
 impl Transcript {
@@ -77,6 +82,21 @@ impl Transcript {
         }
         if let Some(TranscriptEntry::Assistant { text: current }) = self.entries.last_mut() {
             current.push_str(text);
+        }
+        self.trim();
+    }
+
+    pub fn thinking_delta(&mut self, text: &str) {
+        self.close_assistant();
+        if let Some(TranscriptEntry::Thinking { text: current, .. }) = self.entries.last_mut() {
+            current.push_str(text);
+        } else {
+            let id = self.next_thinking_id;
+            self.next_thinking_id += 1;
+            self.entries.push(TranscriptEntry::Thinking {
+                id,
+                text: text.into(),
+            });
         }
         self.trim();
     }
@@ -149,6 +169,7 @@ fn entry_len(entry: &TranscriptEntry) -> usize {
     match entry {
         TranscriptEntry::User { text }
         | TranscriptEntry::Assistant { text }
+        | TranscriptEntry::Thinking { text, .. }
         | TranscriptEntry::Notice { text }
         | TranscriptEntry::Error { text } => text.len(),
         TranscriptEntry::Tool {
@@ -195,6 +216,18 @@ mod tests {
         assert!(
             matches!(&transcript.entries()[2], TranscriptEntry::Tool { result: Some(result), .. } if result.success)
         );
+    }
+
+    #[test]
+    fn thinking_deltas_coalesce_into_one_block() {
+        let mut transcript = Transcript::new();
+        transcript.thinking_delta("first");
+        transcript.thinking_delta(" second");
+        assert_eq!(transcript.entries().len(), 1);
+        assert!(matches!(
+            &transcript.entries()[0],
+            TranscriptEntry::Thinking { text, .. } if text == "first second"
+        ));
     }
 
     #[test]

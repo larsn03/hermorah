@@ -4,7 +4,10 @@ use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 use crate::session::{SessionStore, SessionSummary};
 use crate::types::{Event, PermissionRequest, PermissionResponse};
 use crossterm::{
-    event::{self, Event as InputEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event as InputEvent, KeyCode, KeyEvent,
+        KeyEventKind, KeyModifiers, MouseEventKind,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -16,6 +19,7 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
     Terminal,
 };
+use std::collections::HashSet;
 use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,13 +33,17 @@ pub async fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut stdout = io::stdout();
     crossterm::terminal::enable_raw_mode()?;
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
     let result = event_loop(&mut terminal, config, workspace, store).await;
     crossterm::terminal::disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    )?;
     result
 }
 
@@ -50,6 +58,12 @@ struct UiState {
     cursor: usize,
     selection_anchor: Option<usize>,
     completion_prefix: Option<String>,
+    collapsed_tools: HashSet<String>,
+    collapsed_thinking: HashSet<u64>,
+    scroll_offset: usize,
+    scroll_max: usize,
+    scroll_page: usize,
+    follow_output: bool,
 }
 
 impl UiState {
@@ -65,6 +79,12 @@ impl UiState {
             cursor: 0,
             selection_anchor: None,
             completion_prefix: None,
+            collapsed_tools: HashSet::new(),
+            collapsed_thinking: HashSet::new(),
+            scroll_offset: 0,
+            scroll_max: 0,
+            scroll_page: 1,
+            follow_output: true,
         }
     }
 
@@ -111,6 +131,97 @@ impl UiState {
         self.selection_anchor = None;
         self.completion_prefix = None;
     }
+
+    fn toggle_tool_blocks(&mut self) {
+        let ids = self
+            .transcript
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Tool { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            self.status = "No tool calls to collapse.".into();
+            return;
+        }
+        let all_collapsed = ids.iter().all(|id| self.collapsed_tools.contains(id));
+        if all_collapsed {
+            self.collapsed_tools.clear();
+            self.status = "Tool calls expanded.".into();
+        } else {
+            self.collapsed_tools.extend(ids);
+            self.status = "Tool calls collapsed.".into();
+        }
+    }
+
+    fn toggle_thinking_blocks(&mut self) {
+        let ids = self
+            .transcript
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Thinking { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            self.status = "No thinking blocks to collapse.".into();
+            return;
+        }
+        let all_collapsed = ids.iter().all(|id| self.collapsed_thinking.contains(id));
+        if all_collapsed {
+            self.collapsed_thinking.clear();
+            self.status = "Thinking blocks expanded.".into();
+        } else {
+            self.collapsed_thinking.extend(ids);
+            self.status = "Thinking blocks collapsed.".into();
+        }
+    }
+
+    fn scroll_up(&mut self, amount: usize) {
+        if self.follow_output {
+            self.scroll_offset = self.scroll_max;
+        }
+        self.follow_output = false;
+        self.scroll_offset = self.scroll_offset.saturating_sub(amount);
+    }
+
+    fn scroll_down(&mut self, amount: usize) {
+        if self.follow_output {
+            self.scroll_offset = self.scroll_max;
+        }
+        self.scroll_offset = self
+            .scroll_offset
+            .saturating_add(amount)
+            .min(self.scroll_max);
+        self.follow_output = self.scroll_offset == self.scroll_max;
+    }
+
+    fn scroll_to_top(&mut self) {
+        self.scroll_offset = 0;
+        self.follow_output = false;
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.scroll_offset = self.scroll_max;
+        self.follow_output = true;
+    }
+}
+
+fn handle_scroll_key(key: KeyEvent, state: &mut UiState) -> bool {
+    if !key.modifiers.is_empty() {
+        return false;
+    }
+    match key.code {
+        KeyCode::Up => state.scroll_up(1),
+        KeyCode::Down => state.scroll_down(1),
+        KeyCode::PageUp => state.scroll_up(state.scroll_page),
+        KeyCode::PageDown => state.scroll_down(state.scroll_page),
+        _ => return false,
+    }
+    true
 }
 
 const COMMAND_COMPLETIONS: &[&str] = &[
@@ -243,12 +354,21 @@ async fn event_loop(
     } else {
         state.append("General chat: use /workspace PATH to enable project tools.\n");
     }
-    draw(terminal, &state, &config, runtime.workspace())?;
+    draw(terminal, &mut state, &config, runtime.workspace())?;
 
     loop {
         tokio::select! {
             input = input_rx.recv() => {
                 let Some(input) = input else { break; };
+                if let InputEvent::Mouse(mouse) = &input {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => state.scroll_up(3),
+                        MouseEventKind::ScrollDown => state.scroll_down(3),
+                        _ => {}
+                    }
+                    draw(terminal, &mut state, &config, runtime.workspace())?;
+                    continue;
+                }
                 if let InputEvent::Key(key) = input {
                     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                         continue;
@@ -258,6 +378,10 @@ async fn event_loop(
                     {
                         break;
                     }
+                    if state.pending.is_some() && handle_scroll_key(key, &mut state) {
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
+                        continue;
+                    }
                     if let Some(request) = state.pending.take() {
                         let response = match key.code {
                             KeyCode::Char('1') | KeyCode::Enter => PermissionResponse::Once,
@@ -265,13 +389,13 @@ async fn event_loop(
                             KeyCode::Char('3') | KeyCode::Esc => PermissionResponse::Deny,
                             _ => {
                                 state.pending = Some(request);
-                                draw(terminal, &state, &config, runtime.workspace())?;
+                                draw(terminal, &mut state, &config, runtime.workspace())?;
                                 continue;
                             }
                         };
                         let _ = permission_responses.send(response);
                         state.status = "Permission decision sent.".into();
-                        draw(terminal, &state, &config, runtime.workspace())?;
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
                     }
                     if state.picker.is_some() {
@@ -284,7 +408,11 @@ async fn event_loop(
                             &store,
                             events_tx.clone(),
                         )?;
-                        draw(terminal, &state, &config, runtime.workspace())?;
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
+                        continue;
+                    }
+                    if handle_scroll_key(key, &mut state) {
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
                     }
                     if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -321,9 +449,13 @@ async fn event_loop(
                                 state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
+                            KeyCode::Char('o') => state.toggle_tool_blocks(),
+                            KeyCode::Char('t') => state.toggle_thinking_blocks(),
+                            KeyCode::Home => state.scroll_to_top(),
+                            KeyCode::End => state.scroll_to_bottom(),
                             _ => {}
                         }
-                        draw(terminal, &state, &config, runtime.workspace())?;
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
                     }
                     match key.code {
@@ -421,12 +553,12 @@ async fn event_loop(
                         _ => {}
                     }
                 }
-                draw(terminal, &state, &config, runtime.workspace())?;
+                draw(terminal, &mut state, &config, runtime.workspace())?;
             }
             event = events_rx.recv() => {
                 let Some(event) = event else { break; };
                 handle_event(event, &mut state);
-                draw(terminal, &state, &config, runtime.workspace())?;
+                draw(terminal, &mut state, &config, runtime.workspace())?;
             }
         }
     }
@@ -436,6 +568,7 @@ async fn event_loop(
 fn handle_event(event: Event, state: &mut UiState) {
     match event {
         Event::MessageDelta { text } => state.transcript.assistant_delta(&text),
+        Event::ThinkingDelta { text } => state.transcript.thinking_delta(&text),
         Event::ToolStarted { call } => state.transcript.tool_started(&call),
         Event::ToolFinished { result } => state.transcript.tool_finished(&result),
         Event::PermissionRequested { request } => {
@@ -489,6 +622,8 @@ async fn handle_command(
 /workspace PATH selects a project workspace; /workspace general returns to general chat.\n\
 Editing: arrows, Home/End, Backspace/Delete, Ctrl+←/→ words, Ctrl+A/E line, Ctrl+W/U/K delete.\n\
 Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. Typing replaces a selection.\n\
+Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
+Blocks: Ctrl+O collapses/expands tool calls; Ctrl+T collapses/expands thinking blocks.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
 Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+C quits.\n",
             );
@@ -740,37 +875,69 @@ fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>,
                 TranscriptEntry::Assistant { text } => {
                     push_entry(&mut lines, "hermorah", text, palette.accent, palette.text);
                 }
+                TranscriptEntry::Thinking { id, text } => {
+                    let collapsed = state.collapsed_thinking.contains(id);
+                    let label = if collapsed {
+                        "[+] thinking"
+                    } else {
+                        "[-] thinking"
+                    };
+                    push_entry(
+                        &mut lines,
+                        label,
+                        if collapsed { "" } else { text },
+                        palette.muted,
+                        palette.muted,
+                    );
+                }
                 TranscriptEntry::Tool {
+                    id,
                     name,
                     arguments,
                     result,
                     ..
                 } => {
-                    push_entry(
-                        &mut lines,
-                        &format!("tool · {name}"),
-                        arguments,
-                        palette.muted,
-                        palette.muted,
-                    );
-                    if let Some(result) = result {
+                    let collapsed = state.collapsed_tools.contains(id);
+                    if collapsed {
+                        let status = match result {
+                            Some(result) if result.success => "ok",
+                            Some(_) => "error",
+                            None => "running",
+                        };
                         push_entry(
                             &mut lines,
-                            if result.success {
-                                "result · ok"
-                            } else {
-                                "result · error"
-                            },
-                            &result.content,
-                            if result.success {
-                                palette.success
-                            } else {
-                                palette.danger
-                            },
-                            palette.text,
+                            &format!("[+] tool · {name} · {status}"),
+                            "",
+                            palette.muted,
+                            palette.muted,
                         );
-                        if let Some(diff) = &result.diff {
-                            push_entry(&mut lines, "diff", diff, palette.muted, palette.muted);
+                    } else {
+                        push_entry(
+                            &mut lines,
+                            &format!("[-] tool · {name}"),
+                            arguments,
+                            palette.muted,
+                            palette.muted,
+                        );
+                        if let Some(result) = result {
+                            push_entry(
+                                &mut lines,
+                                if result.success {
+                                    "result · ok"
+                                } else {
+                                    "result · error"
+                                },
+                                &result.content,
+                                if result.success {
+                                    palette.success
+                                } else {
+                                    palette.danger
+                                },
+                                palette.text,
+                            );
+                            if let Some(diff) = &result.diff {
+                                push_entry(&mut lines, "diff", diff, palette.muted, palette.muted);
+                            }
                         }
                     }
                 }
@@ -841,7 +1008,7 @@ fn picker_text(
 
 fn draw(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    state: &UiState,
+    state: &mut UiState,
     config: &Config,
     workspace: Option<&PathBuf>,
 ) -> io::Result<()> {
@@ -880,20 +1047,31 @@ fn draw(
             Paragraph::new(header).style(Style::default().fg(palette.text)),
             chunks[0],
         );
-        let (body, line_count) = if let Some(sessions) = &state.picker {
+        let (body, _) = if let Some(sessions) = &state.picker {
             picker_text(sessions, state.picker_index, palette)
         } else {
             transcript_text(state, palette)
         };
+        let body = Paragraph::new(body)
+            .style(Style::default().fg(palette.text))
+            .wrap(Wrap { trim: false });
         let visible_lines = chunks[1].height as usize;
-        let scroll = line_count
-            .saturating_sub(visible_lines)
-            .min(u16::MAX as usize) as u16;
+        let line_count = body.line_count(chunks[1].width);
+        let max_scroll = line_count.saturating_sub(visible_lines);
+        state.scroll_max = max_scroll;
+        state.scroll_page = visible_lines.max(1);
+        let scroll = if state.picker.is_some() {
+            0
+        } else if state.follow_output {
+            max_scroll
+        } else {
+            state.scroll_offset.min(max_scroll)
+        };
+        if state.picker.is_none() && !state.follow_output {
+            state.scroll_offset = scroll;
+        }
         frame.render_widget(
-            Paragraph::new(body)
-                .style(Style::default().fg(palette.text))
-                .wrap(Wrap { trim: false })
-                .scroll((scroll, 0)),
+            body.scroll((scroll.min(u16::MAX as usize) as u16, 0)),
             chunks[1],
         );
         let (composer, composer_color) = if state.pending.is_some() {
@@ -903,9 +1081,7 @@ fn draw(
             )
         } else if state.picker.is_some() {
             (
-                Text::from(
-                    "Session picker: ↑/↓ select, Enter resume, Esc cancel".to_string(),
-                ),
+                Text::from("Session picker: ↑/↓ select, Enter resume, Esc cancel".to_string()),
                 palette.accent,
             )
         } else {
@@ -946,7 +1122,7 @@ fn draw(
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
             if candidates.is_empty() {
-                "Tab completes  ·  Ctrl+←/→ words  ·  Ctrl+Shift+←/→ select words".into()
+                "Tab completes  ·  ↑/↓ scroll  ·  Ctrl+O tools  ·  Ctrl+T thinking".into()
             } else {
                 format!("Tab / Shift+Tab:  {}", candidates.join("  "))
             }
@@ -970,8 +1146,7 @@ fn draw(
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
-                "Enter send  ·  Tab complete  ·  Ctrl+←/→ word  ·  Ctrl+Shift+←/→ select  ·  Ctrl+C quit"
-                    .to_string(),
+                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T blocks  ·  Ctrl+C quit".to_string(),
                 Style::default().fg(palette.muted),
             )]),
         ]);
@@ -983,6 +1158,7 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ToolCall;
 
     #[test]
     fn word_boundaries_handle_spaces_and_unicode() {
@@ -1043,5 +1219,43 @@ mod tests {
         assert_eq!(state.selection_range(), Some((3, 5)));
         assert!(state.delete_selection());
         assert_eq!(state.input, "α ");
+    }
+
+    #[test]
+    fn thinking_and_tool_blocks_toggle_together() {
+        let mut state = UiState::new();
+        state.transcript.thinking_delta("reasoning");
+        state.transcript.tool_started(&ToolCall::new(
+            "call-1",
+            "read",
+            serde_json::json!({"path": "note.txt"}),
+        ));
+        state.toggle_thinking_blocks();
+        state.toggle_tool_blocks();
+        assert_eq!(state.collapsed_thinking.len(), 1);
+        assert_eq!(state.collapsed_tools.len(), 1);
+        state.toggle_thinking_blocks();
+        state.toggle_tool_blocks();
+        assert!(state.collapsed_thinking.is_empty());
+        assert!(state.collapsed_tools.is_empty());
+    }
+
+    #[test]
+    fn scrolling_leaves_follow_mode_until_bottom_is_reached() {
+        let mut state = UiState::new();
+        state.scroll_max = 10;
+        state.follow_output = true;
+        state.scroll_up(2);
+        assert_eq!(state.scroll_offset, 8);
+        assert!(!state.follow_output);
+        state.scroll_down(20);
+        assert_eq!(state.scroll_offset, 10);
+        assert!(state.follow_output);
+        state.scroll_to_top();
+        assert_eq!(state.scroll_offset, 0);
+        assert!(!state.follow_output);
+        state.scroll_to_bottom();
+        assert_eq!(state.scroll_offset, 10);
+        assert!(state.follow_output);
     }
 }

@@ -217,7 +217,8 @@ impl AgentRuntime {
                     return;
                 }
             };
-            let assistant = Message::assistant(output.content, output.tool_calls.clone());
+            let mut assistant = Message::assistant(output.content, output.tool_calls.clone());
+            assistant.reasoning = output.reasoning;
             {
                 let mut messages = self.messages.lock().await;
                 messages.push(assistant.clone());

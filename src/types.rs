@@ -29,6 +29,8 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 impl Message {
@@ -39,6 +41,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            reasoning: None,
         }
     }
 
@@ -49,6 +52,7 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             name: None,
+            reasoning: None,
         }
     }
 
@@ -59,6 +63,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            reasoning: None,
         }
     }
 
@@ -69,6 +74,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(call.id.clone()),
             name: Some(call.name.clone()),
+            reasoning: None,
         }
     }
 }
@@ -120,6 +126,7 @@ pub enum PermissionResponse {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     MessageDelta { text: String },
+    ThinkingDelta { text: String },
     ToolStarted { call: ToolCall },
     ToolFinished { result: ToolResult },
     PermissionRequested { request: PermissionRequest },

@@ -78,8 +78,8 @@ The core must not depend on either UI crate. Useful dependencies are `clap`,
 and `gpui_platform`. Versions are selected during scaffolding, not assumed to be
 stable API contracts.
 
-The runtime emits typed events such as `message_delta`, `tool_started`,
-`tool_finished`, `permission_requested`, and `turn_finished`. Both frontends
+The runtime emits typed events such as `message_delta`, `thinking_delta`,
+`tool_started`, `tool_finished`, `permission_requested`, and `turn_finished`. Both frontends
 render those events and send the same user actions back to the core. Cancellation,
 retries, output limits, and session recording live in the core.
 
@@ -221,7 +221,10 @@ The TUI provides a compact header with model and workspace, a streaming
 conversation, a multiline composer, completion hints, status, and permission
 prompts. It uses the terminal emulator's own background instead of painting a
 separate RGB canvas; the light/dark configuration controls foreground styling.
-The unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
+Arrow keys, page keys, mouse-wheel events, and Ctrl+Home/End scroll the wrapped
+transcript; new output follows the bottom until the user scrolls away. Ctrl+O
+and Ctrl+T collapse or expand tool and thinking blocks, respectively. The
+unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
 Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
 `/help`, and `/doctor`. `Esc` interrupts a running turn. Both frontends offer the
 same **once**, **always**, and **deny** choices in permission prompts.
@@ -237,7 +240,9 @@ workspace details below it. The outer layout and sidebar use 12 px rounded
 corners with a transparent window background. A custom client-side titlebar
 provides dragging, double-click zoom, minimize, maximize, close, and a right-click
 window menu. Violet accents remain part of Hermorah's own visual identity. The
-interface supports streaming answers, tool details, diffs, permission dialogs,
+conversation supports native vertical scrolling and clickable controls for
+collapsing or expanding tool and thinking blocks. The interface supports
+streaming answers, tool details, diffs, permission dialogs,
 settings, and keyboard/mouse interaction through native GPUI views.
 
 Both interfaces use the same permission decisions and session events. Neither

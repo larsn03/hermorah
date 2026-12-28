@@ -25,6 +25,7 @@ pub enum ProviderError {
 #[derive(Debug, Clone, Default)]
 pub struct ProviderOutput {
     pub content: Option<String>,
+    pub reasoning: Option<String>,
     pub tool_calls: Vec<ToolCall>,
 }
 
@@ -66,6 +67,7 @@ impl ProviderClient {
             });
             return Ok(ProviderOutput {
                 content: Some(content),
+                reasoning: None,
                 tool_calls: Vec::new(),
             });
         }
@@ -131,6 +133,16 @@ fn parse_non_streaming(
                     text: content.into(),
                 });
             }
+            if let Some(reasoning) = message
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .or_else(|| message.get("reasoning").and_then(Value::as_str))
+            {
+                output.reasoning = Some(reasoning.into());
+                let _ = events.send(Event::ThinkingDelta {
+                    text: reasoning.into(),
+                });
+            }
             if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
                 for call in calls {
                     let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -172,6 +184,17 @@ fn parse_non_streaming(
                                 .get_or_insert_with(String::new)
                                 .push_str(text);
                             let _ = events.send(Event::MessageDelta { text: text.into() });
+                        }
+                    }
+                    Some("thinking") => {
+                        if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
+                            output
+                                .reasoning
+                                .get_or_insert_with(String::new)
+                                .push_str(thinking);
+                            let _ = events.send(Event::ThinkingDelta {
+                                text: thinking.into(),
+                            });
                         }
                     }
                     Some("tool_use") => {
@@ -255,6 +278,23 @@ async fn consume_event_stream(
         }
         ProviderKind::Echo => None,
     };
+    let reasoning = match kind {
+        ProviderKind::OpenAI => {
+            if openai.reasoning.is_empty() {
+                None
+            } else {
+                Some(openai.reasoning)
+            }
+        }
+        ProviderKind::Anthropic => {
+            if anthropic.reasoning.is_empty() {
+                None
+            } else {
+                Some(anthropic.reasoning)
+            }
+        }
+        ProviderKind::Echo => None,
+    };
     let tools = match kind {
         ProviderKind::OpenAI => finish_tool_fragments(openai.tools)?,
         ProviderKind::Anthropic => finish_tool_fragments(anthropic.tools)?,
@@ -262,6 +302,7 @@ async fn consume_event_stream(
     };
     Ok(ProviderOutput {
         content,
+        reasoning,
         tool_calls: tools,
     })
 }
@@ -291,6 +332,16 @@ fn handle_openai_line(
         state.content.push_str(content);
         let _ = events.send(Event::MessageDelta {
             text: content.into(),
+        });
+    }
+    if let Some(reasoning) = delta
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .or_else(|| delta.get("reasoning").and_then(Value::as_str))
+    {
+        state.reasoning.push_str(reasoning);
+        let _ = events.send(Event::ThinkingDelta {
+            text: reasoning.into(),
         });
     }
     if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -343,7 +394,9 @@ fn handle_anthropic_line(
         "content_block_start" => {
             let block = value.get("content_block").cloned().unwrap_or_default();
             let index = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+            let block_type = block.get("type").and_then(Value::as_str);
+            state.current_thinking = block_type == Some("thinking");
+            if block_type == Some("tool_use") {
                 let fragment = state.tools.entry(index).or_default();
                 if let Some(id) = block.get("id").and_then(Value::as_str) {
                     fragment.id = id.into();
@@ -355,10 +408,25 @@ fn handle_anthropic_line(
             } else {
                 state.current_tool = None;
             }
+            if state.current_thinking {
+                if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
+                    state.reasoning.push_str(thinking);
+                    let _ = events.send(Event::ThinkingDelta {
+                        text: thinking.into(),
+                    });
+                }
+            }
         }
         "content_block_delta" => {
             if let Some(delta) = value.get("delta") {
-                if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                if state.current_thinking {
+                    if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
+                        state.reasoning.push_str(thinking);
+                        let _ = events.send(Event::ThinkingDelta {
+                            text: thinking.into(),
+                        });
+                    }
+                } else if let Some(text) = delta.get("text").and_then(Value::as_str) {
                     state.content.push_str(text);
                     let _ = events.send(Event::MessageDelta { text: text.into() });
                 }
@@ -381,6 +449,10 @@ fn handle_anthropic_line(
                 }
             }
         }
+        "content_block_stop" => {
+            state.current_tool = None;
+            state.current_thinking = false;
+        }
         _ => {}
     }
     Ok(false)
@@ -389,14 +461,17 @@ fn handle_anthropic_line(
 #[derive(Default)]
 struct OpenAiStream {
     content: String,
+    reasoning: String,
     tools: BTreeMap<usize, ToolFragment>,
 }
 
 #[derive(Default)]
 struct AnthropicStream {
     content: String,
+    reasoning: String,
     tools: BTreeMap<usize, ToolFragment>,
     current_tool: Option<usize>,
+    current_thinking: bool,
     event: String,
 }
 
@@ -447,7 +522,7 @@ fn openai_messages(messages: &[Message]) -> Vec<Value> {
         .iter()
         .map(|message| {
             let content = message.content.clone().unwrap_or_default();
-            match message.role.as_str() {
+            let mut payload = match message.role.as_str() {
                 "assistant" if !message.tool_calls.is_empty() => {
                     let calls = message.tool_calls.iter().map(|call| {
                         json!({
@@ -471,9 +546,30 @@ fn openai_messages(messages: &[Message]) -> Vec<Value> {
                     "content": message.content,
                 }),
                 _ => json!({"role": message.role, "content": content}),
+            };
+            if message.role == "assistant" {
+                if let Some(reasoning) = message
+                    .reasoning
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                {
+                    payload["reasoning_content"] = Value::String(reasoning.to_string());
+                }
             }
+            payload
         })
         .collect()
+}
+
+fn anthropic_assistant_blocks(message: &Message, content: &str) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if let Some(reasoning) = message.reasoning.as_deref().filter(|text| !text.is_empty()) {
+        blocks.push(json!({"type": "thinking", "thinking": reasoning}));
+    }
+    if !content.is_empty() {
+        blocks.push(json!({"type": "text", "text": content}));
+    }
+    blocks
 }
 
 fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
@@ -484,10 +580,7 @@ fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
             let content = message.content.clone().unwrap_or_default();
             match message.role.as_str() {
                 "assistant" if !message.tool_calls.is_empty() => {
-                    let mut blocks = Vec::new();
-                    if !content.is_empty() {
-                        blocks.push(json!({"type": "text", "text": content}));
-                    }
+                    let mut blocks = anthropic_assistant_blocks(message, &content);
                     for call in &message.tool_calls {
                         blocks.push(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments}));
                     }
@@ -498,7 +591,7 @@ fn anthropic_request(messages: &[Message], model: &ModelConfig) -> Value {
                     "content": [{"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}],
                 }),
                 "user" => json!({"role": "user", "content": [{"type": "text", "text": content}]}),
-                _ => json!({"role": "assistant", "content": [{"type": "text", "text": content}]}),
+                _ => json!({"role": "assistant", "content": anthropic_assistant_blocks(message, &content)}),
             }
         })
         .collect::<Vec<_>>();
@@ -581,5 +674,52 @@ mod tests {
         let calls = finish_tool_fragments(state.tools).unwrap();
         assert_eq!(calls[0].name, "bash");
         assert_eq!(calls[0].arguments["command"], "date");
+    }
+
+    #[test]
+    fn openai_history_includes_reasoning() {
+        let mut message = Message::assistant(Some("answer".into()), Vec::new());
+        message.reasoning = Some("reasoning".into());
+        let payload = openai_messages(&[message]);
+        assert_eq!(payload[0]["reasoning_content"], "reasoning");
+    }
+
+    #[test]
+    fn anthropic_history_includes_thinking_blocks() {
+        let mut message = Message::assistant(Some("answer".into()), Vec::new());
+        message.reasoning = Some("reasoning".into());
+        let blocks = anthropic_assistant_blocks(&message, "answer");
+        assert_eq!(blocks[0]["type"], "thinking");
+        assert_eq!(blocks[0]["thinking"], "reasoning");
+        assert_eq!(blocks[1]["type"], "text");
+    }
+
+    #[test]
+    fn anthropic_stream_collects_thinking_deltas() {
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = AnthropicStream::default();
+        handle_anthropic_line("event: content_block_start", &mut state, &events_tx).unwrap();
+        handle_anthropic_line(
+            r#"data: {"index":0,"content_block":{"type":"thinking","thinking":"first"}}"#,
+            &mut state,
+            &events_tx,
+        )
+        .unwrap();
+        handle_anthropic_line("event: content_block_delta", &mut state, &events_tx).unwrap();
+        handle_anthropic_line(
+            r#"data: {"index":0,"delta":{"type":"thinking_delta","thinking":" second"}}"#,
+            &mut state,
+            &events_tx,
+        )
+        .unwrap();
+        assert_eq!(state.reasoning, "first second");
+        let mut events = Vec::new();
+        while let Ok(event) = events_rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(events.len(), 2);
+        assert!(events
+            .iter()
+            .all(|event| matches!(event, Event::ThinkingDelta { .. })));
     }
 }

@@ -77,7 +77,7 @@ make check        # formatting, Clippy, tests, and desktop checks
 Use `make build-desktop`, `make release-desktop`, `make doctor`, `make test`,
 `make fmt`, `make clean`, or `make install` for the other common tasks.
 
-### Terminal editing and completion
+### Terminal editing, scrolling, and completion
 
 The composer has a real cursor and supports:
 
@@ -92,6 +92,12 @@ The composer has a real cursor and supports:
 - **Ctrl+W / Ctrl+U / Ctrl+K**: delete the previous word, text before the cursor,
   or text after the cursor.
 - **Esc**: interrupt a running turn; **Ctrl+C**: quit.
+- **Up / Down / PageUp / PageDown / mouse wheel**: scroll the transcript. New
+  output follows the bottom until you scroll away; **Ctrl+Home / Ctrl+End**
+  jump to the top or bottom.
+- **Ctrl+O / Ctrl+T**: collapse or expand all tool calls or thinking blocks.
+  The desktop provides equivalent **Toggle tool blocks** and **Toggle thinking
+  blocks** controls, plus native conversation scrolling.
 
 ## Configuration
 
