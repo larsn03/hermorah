@@ -139,51 +139,32 @@ impl UiState {
         self.completion_prefix = None;
     }
 
-    fn toggle_tool_blocks(&mut self) {
-        let ids = self
-            .transcript
-            .entries()
-            .iter()
-            .filter_map(|entry| match entry {
-                TranscriptEntry::Tool { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            self.status = "No tool calls to collapse.".into();
+    fn toggle_all_blocks(&mut self) {
+        let mut tool_ids = Vec::new();
+        let mut thinking_ids = Vec::new();
+        for entry in self.transcript.entries() {
+            match entry {
+                TranscriptEntry::Tool { id, .. } => tool_ids.push(id.clone()),
+                TranscriptEntry::Thinking { id, .. } => thinking_ids.push(*id),
+                _ => {}
+            }
+        }
+        if tool_ids.is_empty() && thinking_ids.is_empty() {
+            self.status = "No blocks to collapse.".into();
             return;
         }
-        let all_collapsed = ids.iter().all(|id| self.collapsed_tools.contains(id));
+        let all_collapsed = tool_ids.iter().all(|id| self.collapsed_tools.contains(id))
+            && thinking_ids
+                .iter()
+                .all(|id| self.collapsed_thinking.contains(id));
         if all_collapsed {
             self.collapsed_tools.clear();
-            self.status = "Tool calls expanded.".into();
-        } else {
-            self.collapsed_tools.extend(ids);
-            self.status = "Tool calls collapsed.".into();
-        }
-    }
-
-    fn toggle_thinking_blocks(&mut self) {
-        let ids = self
-            .transcript
-            .entries()
-            .iter()
-            .filter_map(|entry| match entry {
-                TranscriptEntry::Thinking { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            self.status = "No thinking blocks to collapse.".into();
-            return;
-        }
-        let all_collapsed = ids.iter().all(|id| self.collapsed_thinking.contains(id));
-        if all_collapsed {
             self.collapsed_thinking.clear();
-            self.status = "Thinking blocks expanded.".into();
+            self.status = "All blocks expanded.".into();
         } else {
-            self.collapsed_thinking.extend(ids);
-            self.status = "Thinking blocks collapsed.".into();
+            self.collapsed_tools.extend(tool_ids);
+            self.collapsed_thinking.extend(thinking_ids);
+            self.status = "All blocks collapsed.".into();
         }
     }
 
@@ -509,8 +490,7 @@ async fn event_loop(
                                 state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
-                            KeyCode::Char('o') => state.toggle_tool_blocks(),
-                            KeyCode::Char('t') => state.toggle_thinking_blocks(),
+                            KeyCode::Char('o') | KeyCode::Char('t') => state.toggle_all_blocks(),
                             KeyCode::Home => state.scroll_to_top(),
                             KeyCode::End => state.scroll_to_bottom(),
                             _ => {}
@@ -692,7 +672,7 @@ async fn handle_command(
 Editing: arrows, Home/End, Backspace/Delete, Ctrl+←/→ words, Ctrl+A/E line, Ctrl+W/U/K delete.\n\
 Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. Typing replaces a selection.\n\
 Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
-Blocks: Ctrl+O collapses/expands tool calls; Ctrl+T collapses/expands thinking blocks.\n\
+Blocks: Ctrl+O or Ctrl+T collapses/expands all thinking and tool blocks.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
 Attachments: Ctrl+C opens a path picker; Enter adds a photo/document, Esc cancels.\n\
 Extensions: /skills lists Agent Skills; /mcp lists MCP servers and tools.\n\
@@ -1211,7 +1191,7 @@ fn draw(
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
             if candidates.is_empty() {
-                "Tab completes  ·  ↑/↓ scroll  ·  Ctrl+O tools  ·  Ctrl+T thinking".into()
+                "Tab completes  ·  ↑/↓ scroll  ·  Ctrl+O/T all blocks".into()
             } else {
                 format!("Tab / Shift+Tab:  {}", candidates.join("  "))
             }
@@ -1235,7 +1215,7 @@ fn draw(
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
-                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T blocks  ·  Ctrl+C attach  ·  Ctrl+Q quit"
+                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T all blocks  ·  Ctrl+C attach  ·  Ctrl+Q quit"
                     .to_string(),
                 Style::default().fg(palette.muted),
             )]),
@@ -1320,12 +1300,10 @@ mod tests {
             "read",
             serde_json::json!({"path": "note.txt"}),
         ));
-        state.toggle_thinking_blocks();
-        state.toggle_tool_blocks();
+        state.toggle_all_blocks();
         assert_eq!(state.collapsed_thinking.len(), 1);
         assert_eq!(state.collapsed_tools.len(), 1);
-        state.toggle_thinking_blocks();
-        state.toggle_tool_blocks();
+        state.toggle_all_blocks();
         assert!(state.collapsed_thinking.is_empty());
         assert!(state.collapsed_tools.is_empty());
     }

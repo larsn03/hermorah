@@ -96,9 +96,9 @@ The composer has a real cursor and supports:
 - **Up / Down / PageUp / PageDown / mouse wheel**: scroll the transcript. New
   output follows the bottom until you scroll away; **Ctrl+Home / Ctrl+End**
   jump to the top or bottom.
-- **Ctrl+O / Ctrl+T**: collapse or expand all tool calls or thinking blocks.
-  The desktop provides equivalent **Toggle tool blocks** and **Toggle thinking
-  blocks** controls, plus native conversation scrolling.
+- **Ctrl+O / Ctrl+T**: collapse or expand all thinking blocks and tool calls
+  together. The desktop provides an equivalent **Toggle all blocks** control,
+  plus native conversation scrolling.
 
 ### Photos and documents
 

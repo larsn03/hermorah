@@ -255,46 +255,32 @@ impl DesktopView {
         }
     }
 
-    fn toggle_tool_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let ids = self
-            .transcript
-            .entries()
-            .iter()
-            .filter_map(|entry| match entry {
-                TranscriptEntry::Tool { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            self.status = "No tool calls to collapse.".into();
-        } else if ids.iter().all(|id| self.collapsed_tools.contains(id)) {
-            self.collapsed_tools.clear();
-            self.status = "Tool calls expanded.".into();
-        } else {
-            self.collapsed_tools.extend(ids);
-            self.status = "Tool calls collapsed.".into();
+    fn toggle_all_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mut tool_ids = Vec::new();
+        let mut thinking_ids = Vec::new();
+        for entry in self.transcript.entries() {
+            match entry {
+                TranscriptEntry::Tool { id, .. } => tool_ids.push(id.clone()),
+                TranscriptEntry::Thinking { id, .. } => thinking_ids.push(*id),
+                _ => {}
+            }
         }
-        cx.notify();
-    }
-
-    fn toggle_thinking_blocks(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let ids = self
-            .transcript
-            .entries()
-            .iter()
-            .filter_map(|entry| match entry {
-                TranscriptEntry::Thinking { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            self.status = "No thinking blocks to collapse.".into();
-        } else if ids.iter().all(|id| self.collapsed_thinking.contains(id)) {
-            self.collapsed_thinking.clear();
-            self.status = "Thinking blocks expanded.".into();
+        if tool_ids.is_empty() && thinking_ids.is_empty() {
+            self.status = "No blocks to collapse.".into();
         } else {
-            self.collapsed_thinking.extend(ids);
-            self.status = "Thinking blocks collapsed.".into();
+            let all_collapsed = tool_ids.iter().all(|id| self.collapsed_tools.contains(id))
+                && thinking_ids
+                    .iter()
+                    .all(|id| self.collapsed_thinking.contains(id));
+            if all_collapsed {
+                self.collapsed_tools.clear();
+                self.collapsed_thinking.clear();
+                self.status = "All blocks expanded.".into();
+            } else {
+                self.collapsed_tools.extend(tool_ids);
+                self.collapsed_thinking.extend(thinking_ids);
+                self.status = "All blocks collapsed.".into();
+            }
         }
         cx.notify();
     }
@@ -838,21 +824,12 @@ impl Render for DesktopView {
                             .gap_2()
                             .child(
                                 div()
-                                    .id("toggle-tools")
+                                    .id("toggle-blocks")
                                     .text_xs()
                                     .text_color(palette.accent)
                                     .cursor_pointer()
-                                    .child("Toggle tool blocks")
-                                    .on_click(cx.listener(Self::toggle_tool_blocks)),
-                            )
-                            .child(
-                                div()
-                                    .id("toggle-thinking")
-                                    .text_xs()
-                                    .text_color(palette.accent)
-                                    .cursor_pointer()
-                                    .child("Toggle thinking blocks")
-                                    .on_click(cx.listener(Self::toggle_thinking_blocks)),
+                                    .child("Toggle all blocks")
+                                    .on_click(cx.listener(Self::toggle_all_blocks)),
                             ),
                     )
                     .child(
