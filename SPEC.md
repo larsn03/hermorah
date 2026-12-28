@@ -111,10 +111,12 @@ The v1 tool set is intentionally small:
 | `skill_list`, `skill_read` | Discover installed Agent Skills and load full instructions lazily. |
 | `mcp__server__tool` | Execute namespaced tools from configured stdio or streamable-HTTP MCP servers. |
 
-Attachments are regular files of at most 4 MiB. The terminal's **Ctrl+C** path
-picker accepts images and documents; images and binary documents use base64,
-while UTF-8 documents retain text. Attachments are persisted with their message
-and serialized using provider-specific multimodal content.
+File and clipboard attachments are limited to 4 MiB. The terminal's **Ctrl+V**
+pastes clipboard images as PNG, clipboard text as a plain-text document, and a
+clipboard path to an existing file as that attachment. Images and binary
+documents use base64, while UTF-8 documents retain text. Attachments are
+persisted with their message and serialized using provider-specific multimodal
+content.
 
 Agent Skills follow the `SKILL.md` directory convention. Project, user, state,
 and Pi-compatible roots are searched recursively, and YAML frontmatter supplies
@@ -247,8 +249,8 @@ transcript; new output follows the bottom until the user scrolls away. Ctrl+O
 and Ctrl+T each collapse or expand all thinking and tool blocks together. The
 unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
 Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
-`/skills`, `/mcp`, `/help`, `/doctor`, and `/quit`. `Ctrl+C` opens the attachment
-path picker, while `Ctrl+Q` or `/quit` exits and `Esc` interrupts a running turn.
+`/skills`, `/mcp`, `/help`, `/doctor`, and `/quit`. `Ctrl+V` pastes a clipboard
+attachment, while `Ctrl+Q` or `/quit` exits and `Esc` interrupts a running turn.
 Both frontends offer the
 same **once**, **always**, and **deny** choices in permission prompts.
 

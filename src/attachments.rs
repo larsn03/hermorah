@@ -23,6 +23,14 @@ pub enum AttachmentError {
         #[source]
         source: std::io::Error,
     },
+    #[error("clipboard is unavailable: {0}")]
+    Clipboard(#[from] arboard::Error),
+    #[error("clipboard image could not be encoded: {0}")]
+    Image(#[from] image::ImageError),
+    #[error("clipboard image has invalid dimensions")]
+    InvalidClipboardImage,
+    #[error("clipboard is empty or contains unsupported content")]
+    EmptyClipboard,
 }
 
 /// Load a user-selected photo or document. Images are base64 encoded; UTF-8
@@ -100,6 +108,92 @@ pub fn load(path: &str, workspace: Option<&Path>) -> Result<Attachment, Attachme
     })
 }
 
+/// Read the system clipboard and turn its image, text, or file path into an attachment.
+/// Images are converted to PNG; text is retained as a plain-text document unless
+/// the clipboard contains a path to an existing file.
+pub fn load_clipboard(workspace: Option<&Path>) -> Result<Attachment, AttachmentError> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    match clipboard.get_image() {
+        Ok(image) => clipboard_image(image),
+        Err(_) => match clipboard.get_text() {
+            Ok(text) => clipboard_document(text, workspace),
+            Err(error) => {
+                if matches!(error, arboard::Error::ContentNotAvailable) {
+                    Err(AttachmentError::EmptyClipboard)
+                } else {
+                    Err(AttachmentError::Clipboard(error))
+                }
+            }
+        },
+    }
+}
+
+fn clipboard_document(
+    text: String,
+    workspace: Option<&Path>,
+) -> Result<Attachment, AttachmentError> {
+    if text.trim().is_empty() {
+        return Err(AttachmentError::EmptyClipboard);
+    }
+    match load(&text, workspace) {
+        Ok(attachment) => Ok(attachment),
+        Err(AttachmentError::Resolve { .. }) => clipboard_text(text),
+        Err(error) => Err(error),
+    }
+}
+
+fn clipboard_text(text: String) -> Result<Attachment, AttachmentError> {
+    if text.trim().is_empty() {
+        return Err(AttachmentError::EmptyClipboard);
+    }
+    if text.len() > MAX_ATTACHMENT_BYTES {
+        return Err(AttachmentError::TooLarge {
+            path: PathBuf::from("clipboard"),
+        });
+    }
+    Ok(Attachment {
+        path: PathBuf::from("clipboard"),
+        name: "clipboard.txt".into(),
+        kind: AttachmentKind::Document,
+        media_type: "text/plain".into(),
+        text: Some(text),
+        data: None,
+    })
+}
+
+fn clipboard_image(image_data: arboard::ImageData<'_>) -> Result<Attachment, AttachmentError> {
+    let width =
+        u32::try_from(image_data.width).map_err(|_| AttachmentError::InvalidClipboardImage)?;
+    let height =
+        u32::try_from(image_data.height).map_err(|_| AttachmentError::InvalidClipboardImage)?;
+    let raw = image_data.bytes.into_owned();
+    if raw.len() > MAX_ATTACHMENT_BYTES {
+        return Err(AttachmentError::TooLarge {
+            path: PathBuf::from("clipboard"),
+        });
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, raw)
+        .ok_or(AttachmentError::InvalidClipboardImage)?;
+    let mut bytes = Vec::new();
+    buffer.write_to(
+        &mut std::io::Cursor::new(&mut bytes),
+        image::ImageFormat::Png,
+    )?;
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(AttachmentError::TooLarge {
+            path: PathBuf::from("clipboard"),
+        });
+    }
+    Ok(Attachment {
+        path: PathBuf::from("clipboard"),
+        name: "clipboard.png".into(),
+        kind: AttachmentKind::Image,
+        media_type: "image/png".into(),
+        text: None,
+        data: Some(BASE64.encode(bytes)),
+    })
+}
+
 fn expand_home(path: &str) -> PathBuf {
     let Some(rest) = path.strip_prefix("~/") else {
         return PathBuf::from(path);
@@ -141,6 +235,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clipboard_text_and_images_are_provider_ready() {
+        let text = clipboard_text("copied text".into()).unwrap();
+        assert_eq!(text.kind, AttachmentKind::Document);
+        assert_eq!(text.text.as_deref(), Some("copied text"));
+        assert!(matches!(
+            clipboard_text(String::new()),
+            Err(AttachmentError::EmptyClipboard)
+        ));
+
+        let image = arboard::ImageData {
+            width: 1,
+            height: 1,
+            bytes: std::borrow::Cow::Owned(vec![255, 0, 0, 255]),
+        };
+        let attachment = clipboard_image(image).unwrap();
+        assert_eq!(attachment.kind, AttachmentKind::Image);
+        assert_eq!(attachment.media_type, "image/png");
+        let encoded = BASE64.decode(attachment.data.unwrap()).unwrap();
+        let decoded = image::load_from_memory(&encoded).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1, 1));
+    }
+
+    #[test]
     fn loads_text_documents_and_images() {
         let temp = tempfile::tempdir().unwrap();
         let document = temp.path().join("notes.txt");
@@ -148,6 +265,9 @@ mod tests {
         let attachment = load(document.to_str().unwrap(), None).unwrap();
         assert_eq!(attachment.kind, AttachmentKind::Document);
         assert_eq!(attachment.text.as_deref(), Some("remember this"));
+        let from_clipboard =
+            clipboard_document(document.to_string_lossy().into_owned(), None).unwrap();
+        assert_eq!(from_clipboard.path, document.canonicalize().unwrap());
 
         let image = temp.path().join("pixel.png");
         std::fs::write(&image, [137, 80, 78, 71]).unwrap();

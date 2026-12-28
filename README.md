@@ -91,7 +91,7 @@ The composer has a real cursor and supports:
 - **Ctrl+A / Ctrl+E**: jump to the start or end.
 - **Ctrl+W / Ctrl+U / Ctrl+K**: delete the previous word, text before the cursor,
   or text after the cursor.
-- **Esc**: interrupt a running turn; **Ctrl+C**: open the attachment picker;
+- **Esc**: interrupt a running turn; **Ctrl+V**: paste a clipboard attachment;
   **Ctrl+Q** or `/quit`: exit.
 - **Up / Down / PageUp / PageDown / mouse wheel**: scroll the transcript. New
   output follows the bottom until you scroll away; **Ctrl+Home / Ctrl+End**
@@ -102,12 +102,13 @@ The composer has a real cursor and supports:
 
 ### Photos and documents
 
-Press **Ctrl+C** to open the attachment path picker. Enter a path and press
-**Enter** to add it; **Esc** cancels and **Ctrl+U** clears the path. Repeat
-**Ctrl+C** to attach more files before sending the message. Attachments are
-limited to 4 MiB each, are stored with the session message, and are serialized
-as image/document content for providers that support them. UTF-8 documents are
-sent as text; images and binary documents are base64 encoded.
+Press **Ctrl+V** to paste the system clipboard as an attachment. Copied images
+are converted to PNG; copied UTF-8 text becomes a plain-text document. If the
+clipboard contains a path to an existing photo or document, that file is loaded
+instead. Repeat **Ctrl+V** to attach more content before sending the message.
+Attachments are limited to 4 MiB each, are stored with the session message, and
+are serialized as image/document content for providers that support them. UTF-8
+documents are sent as text; images and binary documents are base64 encoded.
 
 ## Skills and MCP
 

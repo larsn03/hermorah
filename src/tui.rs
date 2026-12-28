@@ -65,8 +65,6 @@ struct UiState {
     scroll_max: usize,
     scroll_page: usize,
     follow_output: bool,
-    attachment_picker: bool,
-    attachment_input: String,
     attachments: Vec<Attachment>,
 }
 
@@ -89,8 +87,6 @@ impl UiState {
             scroll_max: 0,
             scroll_page: 1,
             follow_output: true,
-            attachment_picker: false,
-            attachment_input: String::new(),
             attachments: Vec::new(),
         }
     }
@@ -210,40 +206,6 @@ fn handle_scroll_key(key: KeyEvent, state: &mut UiState) -> bool {
         _ => return false,
     }
     true
-}
-
-fn handle_attachment_key(key: KeyEvent, state: &mut UiState, workspace: Option<&std::path::Path>) {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
-        state.attachment_input.clear();
-        return;
-    }
-    match key.code {
-        KeyCode::Esc => {
-            state.attachment_picker = false;
-            state.attachment_input.clear();
-            state.status = "Attachment picker cancelled.".into();
-        }
-        KeyCode::Enter => match attachments::load(&state.attachment_input, workspace) {
-            Ok(attachment) => {
-                state.status = format!("Attached {}; Ctrl+C adds another.", attachment.name);
-                state.attachments.push(attachment);
-                state.attachment_picker = false;
-                state.attachment_input.clear();
-            }
-            Err(error) => state.status = format!("Attachment error: {error}"),
-        },
-        KeyCode::Backspace => {
-            if let Some(character) = state.attachment_input.chars().next_back() {
-                let length = character.len_utf8();
-                let new_length = state.attachment_input.len() - length;
-                state.attachment_input.truncate(new_length);
-            }
-        }
-        KeyCode::Char(character) if key.modifiers.is_empty() => {
-            state.attachment_input.push(character);
-        }
-        _ => {}
-    }
 }
 
 const COMMAND_COMPLETIONS: &[&str] = &[
@@ -402,20 +364,19 @@ async fn event_loop(
                     {
                         break;
                     }
-                    if key.code == KeyCode::Char('c')
+                    if key.code == KeyCode::Char('v')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                         && state.pending.is_none()
                         && state.picker.is_none()
-                        && !state.attachment_picker
                     {
-                        state.attachment_picker = true;
-                        state.attachment_input.clear();
-                        state.status = "Attach a photo or document: enter a path, Enter to add, Esc to cancel.".into();
-                        draw(terminal, &mut state, &config, runtime.workspace())?;
-                        continue;
-                    }
-                    if state.attachment_picker {
-                        handle_attachment_key(key, &mut state, workspace.as_deref());
+                        match attachments::load_clipboard(workspace.as_deref()) {
+                            Ok(attachment) => {
+                                state.status =
+                                    format!("Attached {}; Ctrl+V adds another.", attachment.name);
+                                state.attachments.push(attachment);
+                            }
+                            Err(error) => state.status = format!("Attachment error: {error}"),
+                        }
                         draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
                     }
@@ -674,7 +635,7 @@ Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. T
 Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
 Blocks: Ctrl+O or Ctrl+T collapses/expands all thinking and tool blocks.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
-Attachments: Ctrl+C opens a path picker; Enter adds a photo/document, Esc cancels.\n\
+Attachments: Ctrl+V pastes clipboard text, images, or file paths.\n\
 Extensions: /skills lists Agent Skills; /mcp lists MCP servers and tools.\n\
 Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+Q or /quit exits.\n",
             );
@@ -1142,11 +1103,6 @@ fn draw(
                 Text::from("Session picker: ↑/↓ select, Enter resume, Esc cancel".to_string()),
                 palette.accent,
             )
-        } else if state.attachment_picker {
-            (
-                Text::from(format!("Attach path: {}", state.attachment_input)),
-                palette.accent,
-            )
         } else {
             let mut spans = vec![Span::raw("> ".to_string())];
             if let Some((start, end)) = state.selection_range() {
@@ -1169,11 +1125,7 @@ fn draw(
         );
         if state.pending.is_none() && state.picker.is_none() {
             let text_width = chunks[2].width.saturating_sub(2).max(1) as usize;
-            let cursor_width = if state.attachment_picker {
-                UnicodeWidthStr::width(state.attachment_input.as_str())
-            } else {
-                UnicodeWidthStr::width(&state.input[..state.cursor])
-            };
+            let cursor_width = UnicodeWidthStr::width(&state.input[..state.cursor]);
             let row = cursor_width / text_width;
             let column = cursor_width % text_width;
             if row < chunks[2].height as usize {
@@ -1185,8 +1137,6 @@ fn draw(
         }
         let completion = if state.pending.is_some() || state.picker.is_some() {
             String::new()
-        } else if state.attachment_picker {
-            "Enter adds the file · Esc cancels · Ctrl+U clears the path".into()
         } else {
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
@@ -1215,7 +1165,7 @@ fn draw(
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
-                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T all blocks  ·  Ctrl+C attach  ·  Ctrl+Q quit"
+                "Enter send  ·  ↑/↓ scroll  ·  Ctrl+O/T all blocks  ·  Ctrl+V attach  ·  Ctrl+Q quit"
                     .to_string(),
                 Style::default().fg(palette.muted),
             )]),
