@@ -7,6 +7,8 @@ use std::path::PathBuf;
 #[cfg(feature = "desktop")]
 use crate::config::UiTheme;
 #[cfg(feature = "desktop")]
+use crate::markdown::{parse as parse_markdown, MarkdownLineKind, MarkdownStyle};
+#[cfg(feature = "desktop")]
 use crate::presentation::{Transcript, TranscriptEntry};
 #[cfg(feature = "desktop")]
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
@@ -23,9 +25,10 @@ use tokio::sync::mpsc;
 use gpui::prelude::*;
 #[cfg(feature = "desktop")]
 use gpui::{
-    div, px, rgb, size, App, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight,
-    IntoElement, Render, Rgba, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions,
+    div, px, rgb, size, App, Bounds, ClickEvent, Context, Corners, Div, FocusHandle, FontStyle,
+    FontWeight, HighlightStyle, IntoElement, Render, Rgba, StrikethroughStyle, StyledText, Task,
+    UnderlineStyle, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions,
 };
 #[cfg(feature = "desktop")]
 use gpui_platform::application;
@@ -114,6 +117,8 @@ struct DesktopPalette {
     danger: Rgba,
     warning: Rgba,
     success: Rgba,
+    icon_mint: Rgba,
+    icon_gold: Rgba,
 }
 
 #[cfg(feature = "desktop")]
@@ -132,6 +137,8 @@ fn desktop_palette(theme: UiTheme) -> DesktopPalette {
             danger: rgb(0xf87171),
             warning: rgb(0xfbbf24),
             success: rgb(0x34d399),
+            icon_mint: rgb(0x8df5e6),
+            icon_gold: rgb(0xd8d6a8),
         },
         UiTheme::Light => DesktopPalette {
             canvas: rgb(0xfafafa),
@@ -146,6 +153,8 @@ fn desktop_palette(theme: UiTheme) -> DesktopPalette {
             danger: rgb(0xb91c1c),
             warning: rgb(0xb45309),
             success: rgb(0x15803d),
+            icon_mint: rgb(0x0f766e),
+            icon_gold: rgb(0x854d0e),
         },
     }
 }
@@ -916,6 +925,124 @@ impl Render for DesktopView {
 }
 
 #[cfg(feature = "desktop")]
+fn desktop_markdown_highlight(
+    kind: MarkdownLineKind,
+    markdown: MarkdownStyle,
+    palette: DesktopPalette,
+    base_color: Rgba,
+) -> HighlightStyle {
+    let mut color = base_color;
+    if markdown.muted {
+        color = palette.muted;
+    }
+    if markdown.italic {
+        color = palette.icon_gold;
+    }
+    if markdown.bold {
+        color = palette.icon_mint;
+    }
+    if markdown.link {
+        color = palette.accent;
+    }
+    if markdown.code {
+        color = palette.icon_gold;
+    }
+    match kind {
+        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead | MarkdownLineKind::Rule => {
+            color = palette.accent
+        }
+        MarkdownLineKind::CodeBlock => color = palette.icon_mint,
+        MarkdownLineKind::Quote => color = palette.icon_gold,
+        _ => {}
+    }
+    let mut highlight = HighlightStyle::from(color);
+    if matches!(
+        kind,
+        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead
+    ) || markdown.bold
+    {
+        highlight.font_weight = Some(FontWeight::BOLD);
+    }
+    if markdown.italic || kind == MarkdownLineKind::Quote {
+        highlight.font_style = Some(FontStyle::Italic);
+    }
+    if markdown.link {
+        highlight.underline = Some(UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(palette.accent.into()),
+            wavy: false,
+        });
+    }
+    if markdown.strike {
+        highlight.strikethrough = Some(StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(color.into()),
+        });
+    }
+    highlight
+}
+
+#[cfg(feature = "desktop")]
+fn render_desktop_markdown(text: &str, palette: DesktopPalette) -> Div {
+    let mut content = div().flex().flex_col().gap_1();
+    let lines = parse_markdown(text);
+    if lines.is_empty() {
+        return content.child(div().child(text.to_string()));
+    }
+    for line in lines {
+        let kind = line.kind;
+        if kind == MarkdownLineKind::Blank {
+            content = content.child(div().h(px(6.0)));
+            continue;
+        }
+        let mut value = line.prefix.clone();
+        let mut highlights = Vec::new();
+        if !line.prefix.is_empty() {
+            let prefix_color = match kind {
+                MarkdownLineKind::Heading(_)
+                | MarkdownLineKind::ListItem
+                | MarkdownLineKind::TableHead
+                | MarkdownLineKind::Rule => palette.accent,
+                MarkdownLineKind::CodeBlock => palette.icon_mint,
+                MarkdownLineKind::Quote => palette.icon_gold,
+                _ => palette.muted,
+            };
+            highlights.push((
+                0..value.len(),
+                desktop_markdown_highlight(kind, MarkdownStyle::default(), palette, prefix_color),
+            ));
+        }
+        for span in line.spans {
+            let start = value.len();
+            value.push_str(&span.text);
+            highlights.push((
+                start..value.len(),
+                desktop_markdown_highlight(kind, span.style, palette, palette.text),
+            ));
+        }
+        let mut rendered = div()
+            .flex()
+            .flex_col()
+            .text_size(px(match kind {
+                MarkdownLineKind::Heading(1) => 20.0,
+                MarkdownLineKind::Heading(2) => 17.0,
+                MarkdownLineKind::Heading(_) => 15.0,
+                _ => 14.0,
+            }))
+            .text_color(palette.text);
+        if kind == MarkdownLineKind::CodeBlock {
+            rendered = rendered.bg(palette.surface_alt).rounded_md().p_2();
+        }
+        if value.is_empty() {
+            value.push(' ');
+        }
+        rendered = rendered.child(StyledText::new(value).with_highlights(highlights));
+        content = content.child(rendered);
+    }
+    content
+}
+
+#[cfg(feature = "desktop")]
 fn render_transcript_entry(
     entry: &TranscriptEntry,
     palette: DesktopPalette,
@@ -931,7 +1058,7 @@ fn render_transcript_entry(
                     .flex_col()
                     .gap_1()
                     .child(div().text_xs().text_color(palette.user).child("YOU"))
-                    .child(div().child(text.clone())),
+                    .child(render_desktop_markdown(text, palette)),
             );
         }
         TranscriptEntry::Assistant { text } => {
@@ -941,7 +1068,7 @@ fn render_transcript_entry(
                     .flex_col()
                     .gap_1()
                     .child(div().text_xs().text_color(palette.accent).child("HERMORAH"))
-                    .child(div().child(text.clone())),
+                    .child(render_desktop_markdown(text, palette)),
             );
         }
         TranscriptEntry::Thinking { text, .. } => {

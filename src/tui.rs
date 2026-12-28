@@ -1,5 +1,6 @@
 use crate::attachments;
 use crate::config::{Config, UiTheme};
+use crate::markdown::{parse as parse_markdown, MarkdownLine, MarkdownLineKind, MarkdownStyle};
 use crate::presentation::{Transcript, TranscriptEntry};
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 use crate::session::{SessionStore, SessionSummary};
@@ -818,6 +819,8 @@ struct TerminalPalette {
     warning: Color,
     success: Color,
     user: Color,
+    icon_mint: Color,
+    icon_gold: Color,
 }
 
 fn terminal_palette(theme: UiTheme) -> TerminalPalette {
@@ -830,6 +833,8 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             warning: Color::Rgb(251, 191, 36),
             success: Color::Rgb(52, 211, 153),
             user: Color::Rgb(167, 139, 250),
+            icon_mint: Color::Rgb(141, 245, 230),
+            icon_gold: Color::Rgb(216, 214, 168),
         },
         UiTheme::Light => TerminalPalette {
             text: Color::Rgb(15, 23, 42),
@@ -839,6 +844,8 @@ fn terminal_palette(theme: UiTheme) -> TerminalPalette {
             warning: Color::Rgb(180, 83, 9),
             success: Color::Rgb(21, 128, 61),
             user: Color::Rgb(124, 58, 237),
+            icon_mint: Color::Rgb(15, 118, 110),
+            icon_gold: Color::Rgb(133, 77, 14),
         },
     }
 }
@@ -911,6 +918,141 @@ fn push_entry(
     lines.push(Line::default());
 }
 
+fn markdown_prefix_style(kind: MarkdownLineKind, palette: &TerminalPalette) -> Style {
+    let color = match kind {
+        MarkdownLineKind::Heading(_)
+        | MarkdownLineKind::ListItem
+        | MarkdownLineKind::TableHead
+        | MarkdownLineKind::Rule => palette.accent,
+        MarkdownLineKind::CodeBlock => palette.icon_mint,
+        MarkdownLineKind::Quote => palette.icon_gold,
+        _ => palette.muted,
+    };
+    let mut style = Style::default().fg(color);
+    if matches!(
+        kind,
+        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead
+    ) {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    style
+}
+
+fn markdown_span_style(
+    kind: MarkdownLineKind,
+    markdown: MarkdownStyle,
+    palette: &TerminalPalette,
+    base_color: Color,
+) -> Style {
+    let mut color = base_color;
+    if markdown.muted {
+        color = palette.muted;
+    }
+    if markdown.italic {
+        color = palette.icon_gold;
+    }
+    if markdown.bold {
+        color = palette.icon_mint;
+    }
+    if markdown.link {
+        color = palette.accent;
+    }
+    if markdown.code {
+        color = palette.icon_gold;
+    }
+    match kind {
+        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead | MarkdownLineKind::Rule => {
+            color = palette.accent;
+        }
+        MarkdownLineKind::CodeBlock => color = palette.icon_mint,
+        MarkdownLineKind::Quote => color = palette.icon_gold,
+        _ => {}
+    }
+    let mut modifiers = Modifier::empty();
+    if matches!(
+        kind,
+        MarkdownLineKind::Heading(_) | MarkdownLineKind::TableHead
+    ) || markdown.bold
+    {
+        modifiers |= Modifier::BOLD;
+    }
+    if markdown.italic || kind == MarkdownLineKind::Quote {
+        modifiers |= Modifier::ITALIC;
+    }
+    if markdown.link {
+        modifiers |= Modifier::UNDERLINED;
+    }
+    if markdown.strike {
+        modifiers |= Modifier::CROSSED_OUT;
+    }
+    Style::default().fg(color).add_modifier(modifiers)
+}
+
+fn markdown_line_to_ratatui(
+    line: MarkdownLine,
+    palette: &TerminalPalette,
+    base_color: Color,
+) -> Line<'static> {
+    if line.kind == MarkdownLineKind::Blank {
+        return Line::default();
+    }
+    let mut spans = Vec::new();
+    if !line.prefix.is_empty() {
+        spans.push(Span::styled(
+            line.prefix,
+            markdown_prefix_style(line.kind, palette),
+        ));
+    }
+    for span in line.spans {
+        spans.push(Span::styled(
+            span.text,
+            markdown_span_style(line.kind, span.style, palette, base_color),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn push_markdown_entry(
+    lines: &mut Vec<Line<'static>>,
+    label: &str,
+    text: &str,
+    label_color: Color,
+    text_color: Color,
+    palette: &TerminalPalette,
+) {
+    let parsed = parse_markdown(text);
+    if parsed.is_empty() {
+        push_entry(lines, label, text, label_color, text_color);
+        return;
+    }
+    let mut first = true;
+    for line in parsed {
+        if line.kind == MarkdownLineKind::Blank {
+            lines.push(Line::default());
+            continue;
+        }
+        let mut rendered = markdown_line_to_ratatui(line, palette, text_color);
+        let mut spans = Vec::new();
+        if first {
+            spans.push(Span::styled(
+                format!("{label}  "),
+                Style::default()
+                    .fg(label_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(
+                "  ".to_string(),
+                Style::default().fg(label_color),
+            ));
+        }
+        spans.append(&mut rendered.spans);
+        lines.push(Line::from(spans));
+        first = false;
+    }
+    lines.push(Line::default());
+}
+
 fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>, usize) {
     let mut lines = Vec::new();
     if state.transcript.is_empty() {
@@ -925,10 +1067,24 @@ fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>,
         for entry in state.transcript.entries() {
             match entry {
                 TranscriptEntry::User { text } => {
-                    push_entry(&mut lines, "you", text, palette.user, palette.text);
+                    push_markdown_entry(
+                        &mut lines,
+                        "you",
+                        text,
+                        palette.user,
+                        palette.text,
+                        &palette,
+                    );
                 }
                 TranscriptEntry::Assistant { text } => {
-                    push_entry(&mut lines, "hermorah", text, palette.accent, palette.text);
+                    push_markdown_entry(
+                        &mut lines,
+                        "hermorah",
+                        text,
+                        palette.accent,
+                        palette.text,
+                        &palette,
+                    );
                 }
                 TranscriptEntry::Thinking { text, .. } => {
                     let collapsed = state.collapse_all_thinking;
@@ -1343,6 +1499,53 @@ mod tests {
         state.toggle_tool_blocks();
         assert!(!state.collapse_all_tools);
         assert!(rendered(&state).contains("[-] tool"));
+    }
+
+    #[test]
+    fn markdown_transcript_uses_archive_palette_and_styles() {
+        let mut state = UiState::new();
+        state
+            .transcript
+            .assistant_delta("# Archive\n\nA **bold** `code` [link](https://example.com).");
+        for theme in [UiTheme::Dark, UiTheme::Light] {
+            let palette = terminal_palette(theme);
+            let (text, _) = transcript_text(&state, palette);
+            let output = text
+                .lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(output.contains("Archive"));
+            assert!(output.contains("A bold code link (https://example.com)."));
+            assert!(!output.contains("**bold**"));
+            for (needle, color) in [
+                ("Archive", palette.accent),
+                ("bold", palette.icon_mint),
+                ("code", palette.icon_gold),
+                ("link", palette.accent),
+            ] {
+                let span = text
+                    .lines
+                    .iter()
+                    .flat_map(|line| line.spans.iter())
+                    .find(|span| span.content.as_ref() == needle)
+                    .expect("Markdown span should be rendered");
+                assert_eq!(span.style.fg, Some(color));
+            }
+            let bold = text
+                .lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .find(|span| span.content.as_ref() == "bold")
+                .expect("bold span should be rendered");
+            assert!(bold.style.add_modifier.contains(Modifier::BOLD));
+        }
     }
 
     #[test]

@@ -102,6 +102,16 @@ The composer has a real cursor and supports:
   blocks created after the toggle. The desktop provides equivalent controls,
   plus native conversation scrolling.
 
+### Markdown transcript
+
+User and assistant messages are rendered as CommonMark with GitHub-style
+tables, task lists, footnotes, and strikethrough. Headings, emphasis, links,
+code, lists, quotes, and rules receive distinct terminal styles. The terminal
+uses the existing violet accents together with the Apocryphal Archive icon's
+mint and gold colors in both light and dark themes; tool results remain plain,
+scrollable text. The desktop uses the same parsed structure with styled GPUI
+text runs instead of displaying Markdown delimiters.
+
 ### Photos and documents
 
 Press **Ctrl+V** to paste the system clipboard as an attachment. Copied images

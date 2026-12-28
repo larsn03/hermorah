@@ -74,13 +74,14 @@ A small Cargo package can start with these modules:
 - `src/attachments.rs`: bounded attachment loading and provider-ready encoding.
 - `src/skills.rs`: Agent Skill discovery and lazy instruction loading.
 - `src/mcp.rs`: stdio and streamable-HTTP MCP tool connections.
+- `src/markdown.rs`: frontend-independent CommonMark/GFM parsing and styled lines.
 - `src/tui.rs`: terminal rendering, cursor editing, attachments, and command completion.
 - `src/desktop.rs`: GPUI views, window state, and desktop actions.
 
 The core must not depend on either UI crate. Useful dependencies are `clap`,
 `tokio`, `reqwest`, `serde`, `serde_yaml`, `thiserror`, `uuid`, `ratatui`, `gpui`,
-and `gpui_platform`. Versions are selected during scaffolding, not assumed to be
-stable API contracts.
+and `gpui_platform`; `pulldown-cmark` provides the shared Markdown parser. Versions
+are selected during scaffolding, not assumed to be stable API contracts.
 
 The runtime emits typed events such as `message_delta`, `thinking_delta`,
 `tool_started`, `tool_finished`, `permission_requested`, and `turn_finished`. Both frontends
@@ -246,7 +247,10 @@ The TUI provides a compact header with model and workspace, a streaming
 conversation, a multiline composer, completion hints, status, and permission
 prompts. It uses the terminal emulator's own background instead of painting a
 separate RGB canvas; the light/dark configuration controls foreground styling.
-Arrow keys, page keys, mouse-wheel events, and Ctrl+Home/End scroll the wrapped
+User and assistant messages use CommonMark/GFM parsing for headings, emphasis,
+links, code, lists, task lists, tables, quotes, footnotes, and rules. Terminal
+styles combine violet accents with the Apocryphal Archive icon's mint and gold
+colors in both themes. Arrow keys, page keys, mouse-wheel events, and Ctrl+Home/End scroll the wrapped
 transcript; new output follows the bottom until the user scrolls away. Ctrl+O
 collapses or expands all tool calls, while Ctrl+T collapses or expands all
 thinking blocks. Both settings apply to blocks created after the toggle as well
@@ -272,7 +276,8 @@ provides dragging, double-click zoom, minimize, maximize, close, and a right-cli
 window menu. Violet accents remain part of Hermorah's own visual identity. The
 conversation supports native vertical scrolling and clickable controls for
 collapsing or expanding all tool calls and all thinking blocks, including new
-entries. The interface supports
+entries. User and assistant Markdown is rendered with styled GPUI text runs,
+including emphasis, links, code, headings, and lists. The interface supports
 streaming answers, tool details, diffs, permission dialogs,
 settings, and keyboard/mouse interaction through native GPUI views.
 
