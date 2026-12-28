@@ -25,7 +25,7 @@ use gpui::prelude::*;
 use gpui::{
     div, px, rgb, size, App, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight,
     IntoElement, Render, Rgba, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions,
+    WindowDecorations, WindowOptions,
 };
 #[cfg(feature = "desktop")]
 use gpui_platform::application;
@@ -69,9 +69,11 @@ pub async fn run(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_background: WindowBackgroundAppearance::Transparent,
+                window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
             },
             move |window, cx| {
+                window.set_window_title("Hermorah");
                 window.set_client_corner_radii(Corners::all(px(12.0)));
                 let view = cx.new(|cx| {
                     DesktopView::new(
@@ -420,6 +422,75 @@ impl DesktopView {
         }
     }
 
+    fn render_titlebar(&self, palette: DesktopPalette) -> impl IntoElement {
+        div()
+            .id("window-titlebar")
+            .w_full()
+            .h(px(36.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .bg(palette.sidebar)
+            .on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+                if event.click_count > 1 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .on_click(|event, window, _| {
+                if event.is_right_click() {
+                    window.show_window_menu(event.position());
+                }
+            })
+            .child(
+                gpui::canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                    |_, hitbox, window, _| {
+                        window.insert_window_control_hitbox(gpui::WindowControlArea::Drag, hitbox);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(palette.accent)
+                    .child("hermorah"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(window_control(
+                        "titlebar-minimize",
+                        "−",
+                        gpui::WindowControlArea::Min,
+                        palette,
+                        |window| window.minimize_window(),
+                    ))
+                    .child(window_control(
+                        "titlebar-maximize",
+                        "□",
+                        gpui::WindowControlArea::Max,
+                        palette,
+                        |window| window.zoom_window(),
+                    ))
+                    .child(window_control(
+                        "titlebar-close",
+                        "×",
+                        gpui::WindowControlArea::Close,
+                        palette,
+                        |window| window.remove_window(),
+                    )),
+            )
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = desktop_palette(self.config.ui.theme);
         let mut sidebar = div()
@@ -637,15 +708,21 @@ impl Render for DesktopView {
             .rounded(px(12.0))
             .overflow_hidden()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(palette.canvas)
             .text_color(palette.text)
-            .child(self.render_sidebar(cx))
+            .child(self.render_titlebar(palette))
             .child(
                 div()
                     .flex_1()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
                     .gap_2()
                     .p_3()
                     .child(
@@ -766,6 +843,7 @@ impl Render for DesktopView {
                                     .child("Shared runtime · local sessions"),
                             ),
                     ),
+                )
             )
     }
 }
@@ -914,6 +992,45 @@ fn format_session_date(value: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(value)
         .map(|date| date.format("%b %d · %H:%M").to_string())
         .unwrap_or_else(|_| value.to_string())
+}
+
+#[cfg(feature = "desktop")]
+fn window_control(
+    id: &'static str,
+    label: &'static str,
+    area: gpui::WindowControlArea,
+    palette: DesktopPalette,
+    action: impl Fn(&mut Window) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(28.0))
+        .w(px(32.0))
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(palette.text)
+        .child(label)
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            action(window);
+        })
+        .child(
+            gpui::canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                move |_, hitbox, window, _| {
+                    window.insert_window_control_hitbox(area, hitbox);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
 }
 
 #[cfg(feature = "desktop")]

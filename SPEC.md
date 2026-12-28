@@ -234,10 +234,11 @@ folder, a mostly unframed conversation, and a rounded composer with controls
 underneath. Hermorah uses that structure with a session sidebar grouped by
 workspace, a central conversation, and a prominent composer with model and
 workspace details below it. The outer layout and sidebar use 12 px rounded
-corners with a transparent window background. Violet accents remain part of
-Hermorah's own visual identity. The interface supports streaming answers, tool details, diffs,
-permission dialogs, settings, and keyboard/mouse interaction through native GPUI
-views.
+corners with a transparent window background. A custom client-side titlebar
+provides dragging, double-click zoom, minimize, maximize, close, and a right-click
+window menu. Violet accents remain part of Hermorah's own visual identity. The
+interface supports streaming answers, tool details, diffs, permission dialogs,
+settings, and keyboard/mouse interaction through native GPUI views.
 
 Both interfaces use the same permission decisions and session events. Neither
 UI executes tools independently of the core.
@@ -306,9 +307,9 @@ personality or dialogue. The final release should test the selected mark at
 |---|---|
 | **M0 — scaffold** | Create the Cargo package, CLI parser, YAML validation, workspace resolver, and state-directory bootstrap. Test all three requested invocation forms and the reserved `desktop` path case. |
 | **M1 — core runtime** | Implement providers, normalized tool calls, the agent loop, Pi-style permission gates and rules, path confinement, and bounded tool execution. Add unit tests for allowed, asked, denied, blocked, and non-interactive operations. |
-| **M2 — TUI and sessions** | Implement the Ratatui interface, streaming events, permission dialogs, interrupts, cursor editing with Ctrl+arrow word jumps, command/model completion, scrolling, append-only JSONL sessions, resume, and a session picker. |
+| **M2 — TUI and sessions** | Implement the Ratatui interface, streaming events, permission dialogs, interrupts, cursor editing with Ctrl+arrow word jumps, Shift and Ctrl+Shift arrow selection, selection replacement/deletion, command/model completion, scrolling, append-only JSONL sessions, resume, and a session picker. |
 | **M3 — research and diagnostics** | Implement SearXNG search, web fetch, and `hermorah doctor`. Test a JSON-enabled instance and a JSON-disabled 403 response. |
-| **M4 — desktop** | Implement the GPUI shell using the shared runtime. Smoke-test window creation, session selection, streaming, and permission approval. |
+| **M4 — desktop** | Implement the GPUI shell using the shared runtime and a custom client-side titlebar with window controls. Smoke-test window creation, titlebar actions, session selection, streaming, and permission approval. |
 | **M5 — v1 polish** | Add themes, documentation, error reporting, release binaries, and end-to-end tests. Require `cargo fmt --check`, `cargo clippy --all-targets`, and `cargo test` before release. |
 
 Later iterations can add skills, MCP, hooks, SSH execution, compaction, OAuth,

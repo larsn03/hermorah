@@ -48,6 +48,7 @@ struct UiState {
     running: bool,
     status: String,
     cursor: usize,
+    selection_anchor: Option<usize>,
     completion_prefix: Option<String>,
 }
 
@@ -62,12 +63,53 @@ impl UiState {
             running: false,
             status: "Ready. Type a message, or /help for commands.".into(),
             cursor: 0,
+            selection_anchor: None,
             completion_prefix: None,
         }
     }
 
     fn append(&mut self, text: &str) {
         self.transcript.notice(text);
+    }
+
+    fn selection_range(&self) -> Option<(usize, usize)> {
+        let anchor = self.selection_anchor?.min(self.input.len());
+        let cursor = self.cursor.min(self.input.len());
+        if anchor == cursor {
+            return None;
+        }
+        Some((anchor.min(cursor), anchor.max(cursor)))
+    }
+
+    fn move_cursor(&mut self, cursor: usize, select: bool) {
+        if select {
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(self.cursor);
+            }
+        } else {
+            self.selection_anchor = None;
+        }
+        self.cursor = cursor.min(self.input.len());
+        self.completion_prefix = None;
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let Some((start, end)) = self.selection_range() else {
+            return false;
+        };
+        self.input.replace_range(start..end, "");
+        self.cursor = start;
+        self.selection_anchor = None;
+        self.completion_prefix = None;
+        true
+    }
+
+    fn replace_selection(&mut self, text: &str) {
+        let (start, end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        self.input.replace_range(start..end, text);
+        self.cursor = start + text.len();
+        self.selection_anchor = None;
+        self.completion_prefix = None;
     }
 }
 
@@ -165,6 +207,7 @@ fn apply_completion(state: &mut UiState, config: &Config, forward: bool) {
     };
     state.input = candidates[index].clone();
     state.cursor = state.input.len();
+    state.selection_anchor = None;
     state.completion_prefix = Some(prefix);
     state.status = format!("Completion: {}", state.input);
 }
@@ -245,28 +288,37 @@ async fn event_loop(
                         continue;
                     }
                     if key.modifiers.contains(KeyModifiers::CONTROL) {
+                        let select = key.modifiers.contains(KeyModifiers::SHIFT);
                         match key.code {
                             KeyCode::Left => {
-                                state.cursor = previous_word_boundary(&state.input, state.cursor);
+                                let cursor = previous_word_boundary(&state.input, state.cursor);
+                                state.move_cursor(cursor, select);
                             }
                             KeyCode::Right => {
-                                state.cursor = next_word_boundary(&state.input, state.cursor);
+                                let cursor = next_word_boundary(&state.input, state.cursor);
+                                state.move_cursor(cursor, select);
                             }
-                            KeyCode::Char('a') => state.cursor = 0,
-                            KeyCode::Char('e') => state.cursor = state.input.len(),
+                            KeyCode::Char('a') => state.move_cursor(0, select),
+                            KeyCode::Char('e') => {
+                                let cursor = state.input.len();
+                                state.move_cursor(cursor, select);
+                            }
                             KeyCode::Char('w') => {
                                 let start = previous_word_boundary(&state.input, state.cursor);
                                 state.input.replace_range(start..state.cursor, "");
                                 state.cursor = start;
+                                state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
                             KeyCode::Char('u') => {
                                 state.input.replace_range(..state.cursor, "");
                                 state.cursor = 0;
+                                state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
                             KeyCode::Char('k') => {
                                 state.input.replace_range(state.cursor.., "");
+                                state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
                             _ => {}
@@ -288,6 +340,7 @@ async fn event_loop(
                             let input = state.input.clone();
                             state.input.clear();
                             state.cursor = 0;
+                            state.selection_anchor = None;
                             state.completion_prefix = None;
                             if input.starts_with('/') {
                                 if input == "/quit" {
@@ -314,38 +367,56 @@ async fn event_loop(
                             }
                         }
                         KeyCode::Left => {
-                            if let Some(character) = state.input[..state.cursor].chars().next_back() {
-                                state.cursor -= character.len_utf8();
-                            }
+                            let cursor = state
+                                .input[..state.cursor]
+                                .chars()
+                                .next_back()
+                                .map(|character| state.cursor - character.len_utf8())
+                                .unwrap_or(state.cursor);
+                            state.move_cursor(cursor, key.modifiers.contains(KeyModifiers::SHIFT));
                         }
                         KeyCode::Right => {
-                            if let Some(character) = state.input[state.cursor..].chars().next() {
-                                state.cursor += character.len_utf8();
-                            }
+                            let cursor = state.input[state.cursor..]
+                                .chars()
+                                .next()
+                                .map(|character| state.cursor + character.len_utf8())
+                                .unwrap_or(state.cursor);
+                            state.move_cursor(cursor, key.modifiers.contains(KeyModifiers::SHIFT));
                         }
-                        KeyCode::Home => state.cursor = 0,
-                        KeyCode::End => state.cursor = state.input.len(),
+                        KeyCode::Home => {
+                            state.move_cursor(0, key.modifiers.contains(KeyModifiers::SHIFT));
+                        }
+                        KeyCode::End => {
+                            let cursor = state.input.len();
+                            state.move_cursor(cursor, key.modifiers.contains(KeyModifiers::SHIFT));
+                        }
                         KeyCode::Backspace => {
-                            if let Some(character) = state.input[..state.cursor].chars().next_back() {
-                                let start = state.cursor - character.len_utf8();
-                                state.input.replace_range(start..state.cursor, "");
-                                state.cursor = start;
-                                state.completion_prefix = None;
+                            if !state.delete_selection() {
+                                if let Some(character) =
+                                    state.input[..state.cursor].chars().next_back()
+                                {
+                                    let start = state.cursor - character.len_utf8();
+                                    state.input.replace_range(start..state.cursor, "");
+                                    state.cursor = start;
+                                    state.selection_anchor = None;
+                                    state.completion_prefix = None;
+                                }
                             }
                         }
                         KeyCode::Delete => {
-                            if let Some(character) = state.input[state.cursor..].chars().next() {
-                                let end = state.cursor + character.len_utf8();
-                                state.input.replace_range(state.cursor..end, "");
-                                state.completion_prefix = None;
+                            if !state.delete_selection() {
+                                if let Some(character) = state.input[state.cursor..].chars().next() {
+                                    let end = state.cursor + character.len_utf8();
+                                    state.input.replace_range(state.cursor..end, "");
+                                    state.selection_anchor = None;
+                                    state.completion_prefix = None;
+                                }
                             }
                         }
                         KeyCode::Tab => apply_completion(&mut state, &config, true),
                         KeyCode::BackTab => apply_completion(&mut state, &config, false),
                         KeyCode::Char(character) => {
-                            state.input.insert(state.cursor, character);
-                            state.cursor += character.len_utf8();
-                            state.completion_prefix = None;
+                            state.replace_selection(&character.to_string());
                         }
                         _ => {}
                     }
@@ -417,6 +488,7 @@ async fn handle_command(
                 "Commands: /new /resume /workspace /permissions /model /compact /help /doctor /quit\n\
 /workspace PATH selects a project workspace; /workspace general returns to general chat.\n\
 Editing: arrows, Home/End, Backspace/Delete, Ctrl+←/→ words, Ctrl+A/E line, Ctrl+W/U/K delete.\n\
+Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. Typing replaces a selection.\n\
 Completion: Tab or Shift+Tab completes commands and /model values.\n\
 Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl+C quits.\n",
             );
@@ -826,16 +898,29 @@ fn draw(
         );
         let (composer, composer_color) = if state.pending.is_some() {
             (
-                "Permission: [1] once  [2] always  [3] deny".into(),
+                Text::from("Permission: [1] once  [2] always  [3] deny".to_string()),
                 palette.warning,
             )
         } else if state.picker.is_some() {
             (
-                "Session picker: ↑/↓ select, Enter resume, Esc cancel".into(),
+                Text::from(
+                    "Session picker: ↑/↓ select, Enter resume, Esc cancel".to_string(),
+                ),
                 palette.accent,
             )
         } else {
-            (format!("> {}", state.input), palette.text)
+            let mut spans = vec![Span::raw("> ".to_string())];
+            if let Some((start, end)) = state.selection_range() {
+                spans.push(Span::raw(state.input[..start].to_string()));
+                spans.push(Span::styled(
+                    state.input[start..end].to_string(),
+                    Style::default().add_modifier(Modifier::REVERSED),
+                ));
+                spans.push(Span::raw(state.input[end..].to_string()));
+            } else {
+                spans.push(Span::raw(state.input.clone()));
+            }
+            (Text::from(Line::from(spans)), palette.text)
         };
         frame.render_widget(
             Paragraph::new(composer)
@@ -861,7 +946,7 @@ fn draw(
             let prefix = state.completion_prefix.as_deref().unwrap_or(&state.input);
             let candidates = completion_candidates(prefix, config);
             if candidates.is_empty() {
-                "Tab completes commands  ·  Ctrl+←/→ moves by word".into()
+                "Tab completes  ·  Ctrl+←/→ words  ·  Ctrl+Shift+←/→ select words".into()
             } else {
                 format!("Tab / Shift+Tab:  {}", candidates.join("  "))
             }
@@ -885,7 +970,8 @@ fn draw(
                 Style::default().fg(status_color),
             )]),
             Line::from(vec![Span::styled(
-                "Enter send  ·  Tab complete  ·  Ctrl+←/→ word  ·  Ctrl+C quit".to_string(),
+                "Enter send  ·  Tab complete  ·  Ctrl+←/→ word  ·  Ctrl+Shift+←/→ select  ·  Ctrl+C quit"
+                    .to_string(),
                 Style::default().fg(palette.muted),
             )]),
         ]);
@@ -929,5 +1015,33 @@ mod tests {
         state.input = "/model ".into();
         apply_completion(&mut state, &config, true);
         assert_eq!(state.input, "/model echo/demo");
+    }
+
+    #[test]
+    fn shift_arrows_select_and_replace_text() {
+        let mut state = UiState::new();
+        state.input = "one two three".into();
+        state.cursor = state.input.len();
+        let cursor = previous_word_boundary(&state.input, state.cursor);
+        state.move_cursor(cursor, true);
+        assert_eq!(state.selection_range(), Some((8, 13)));
+        let cursor = previous_word_boundary(&state.input, state.cursor);
+        state.move_cursor(cursor, true);
+        assert_eq!(state.selection_range(), Some((4, 13)));
+        state.replace_selection("four");
+        assert_eq!(state.input, "one four");
+        assert_eq!(state.cursor, 8);
+        assert_eq!(state.selection_range(), None);
+    }
+
+    #[test]
+    fn shift_arrow_selects_unicode_characters() {
+        let mut state = UiState::new();
+        state.input = "α β".into();
+        state.cursor = state.input.len();
+        state.move_cursor(3, true);
+        assert_eq!(state.selection_range(), Some((3, 5)));
+        assert!(state.delete_selection());
+        assert_eq!(state.input, "α ");
     }
 }

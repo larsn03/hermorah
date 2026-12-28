@@ -34,6 +34,9 @@ cargo run -- doctor
 cargo run --features desktop -- desktop
 ```
 
+The desktop uses a custom client-side titlebar with drag, double-click zoom,
+minimize, maximize, close, and right-click window-menu controls.
+
 `desktop` is a reserved command. Use `./desktop` when the project directory is
 named `desktop`.
 
@@ -80,8 +83,11 @@ The composer has a real cursor and supports:
 
 - **Tab / Shift+Tab**: cycle command completions; `/model ` also completes models.
 - **Ctrl+Left / Ctrl+Right**: move to the previous or next word.
+- **Shift+Left / Shift+Right**: select one character.
+- **Ctrl+Shift+Left / Ctrl+Shift+Right**: select the previous or next word.
 - **Left / Right / Home / End**: move by character or line.
-- **Backspace / Delete**: delete before or at the cursor.
+- **Backspace / Delete**: delete the selection, or delete before or at the cursor.
+- **Typing with a selection**: replace the selected text.
 - **Ctrl+A / Ctrl+E**: jump to the start or end.
 - **Ctrl+W / Ctrl+U / Ctrl+K**: delete the previous word, text before the cursor,
   or text after the cursor.
