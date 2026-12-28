@@ -23,8 +23,9 @@ use tokio::sync::mpsc;
 use gpui::prelude::*;
 #[cfg(feature = "desktop")]
 use gpui::{
-    div, px, rgb, size, App, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
-    Render, Rgba, Task, Window, WindowBounds, WindowOptions,
+    div, px, rgb, size, App, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight,
+    IntoElement, Render, Rgba, Task, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions,
 };
 #[cfg(feature = "desktop")]
 use gpui_platform::application;
@@ -67,9 +68,11 @@ pub async fn run(
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             },
             move |window, cx| {
+                window.set_client_corner_radii(Corners::all(px(12.0)));
                 let view = cx.new(|cx| {
                     DesktopView::new(
                         cx,
@@ -422,6 +425,7 @@ impl DesktopView {
         let mut sidebar = div()
             .w(px(260.0))
             .h_full()
+            .rounded(px(12.0))
             .flex()
             .flex_col()
             .gap_2()
@@ -630,6 +634,8 @@ impl Render for DesktopView {
         };
         div()
             .size_full()
+            .rounded(px(12.0))
+            .overflow_hidden()
             .flex()
             .flex_row()
             .bg(palette.canvas)

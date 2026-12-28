@@ -233,8 +233,9 @@ branding. Reference screenshots show a quiet sidebar with sessions grouped by
 folder, a mostly unframed conversation, and a rounded composer with controls
 underneath. Hermorah uses that structure with a session sidebar grouped by
 workspace, a central conversation, and a prominent composer with model and
-workspace details below it. Violet accents remain part of Hermorah's own visual
-identity. The interface supports streaming answers, tool details, diffs,
+workspace details below it. The outer layout and sidebar use 12 px rounded
+corners with a transparent window background. Violet accents remain part of
+Hermorah's own visual identity. The interface supports streaming answers, tool details, diffs,
 permission dialogs, settings, and keyboard/mouse interaction through native GPUI
 views.
 
