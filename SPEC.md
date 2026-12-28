@@ -286,11 +286,12 @@ settings, and keyboard/mouse interaction through native GPUI views.
 Both interfaces use the same permission decisions and session events. Neither
 UI executes tools independently of the core.
 
-The `desktop` Cargo feature enables GPUI's Wayland backend by default. The
-`desktop-x11` feature additionally enables the X11 backend for Linux users who
-need it. Linux X11 builds require the native `libxkbcommon-x11` development
-library; if the linker cannot find `-lxkbcommon-x11`, install the corresponding
-development package or add its library directory to `LIBRARY_PATH`.
+The `desktop` Cargo feature is enabled by default, so the normal build produces
+one binary containing both the terminal and desktop frontends. The `desktop-x11`
+feature additionally enables GPUI's X11 backend for Linux users who need it.
+Linux X11 builds require the native `libxkbcommon-x11` development library; if
+the linker cannot find `-lxkbcommon-x11`, install the corresponding development
+package or add its library directory to `LIBRARY_PATH`.
 
 ## 8. Brand, voice, and logo designs
 

@@ -1,24 +1,18 @@
 CARGO ?= cargo
 
-.PHONY: build build-desktop run run-project desktop desktop-x11 doctor test check fmt clean release release-desktop install
+.PHONY: build run desktop doctor test check fmt clean release install
 
+# One default binary contains both the terminal and desktop frontends.
 build:
 	$(CARGO) build
 
-build-desktop:
-	$(CARGO) build --features desktop
-
+# Terminal UI: hermorah [PATH]
 run:
 	$(CARGO) run
 
-run-project:
-	$(CARGO) run -- .
-
+# Native desktop UI: hermorah desktop
 desktop:
-	$(CARGO) run --features desktop -- desktop
-
-desktop-x11:
-	$(CARGO) run --features desktop-x11 -- desktop
+	$(CARGO) run -- desktop
 
 doctor:
 	$(CARGO) run -- doctor
@@ -29,9 +23,7 @@ test:
 check:
 	$(CARGO) fmt --check
 	$(CARGO) clippy --all-targets -- -D warnings
-	$(CARGO) clippy --features desktop --all-targets -- -D warnings
 	$(CARGO) test
-	$(CARGO) check --features desktop --all-targets
 	$(CARGO) check --features desktop-x11 --all-targets
 
 fmt:
@@ -42,9 +34,6 @@ clean:
 
 release:
 	$(CARGO) build --release
-
-release-desktop:
-	$(CARGO) build --release --features desktop
 
 install:
 	$(CARGO) install --path .

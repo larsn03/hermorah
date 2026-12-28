@@ -40,7 +40,7 @@ pub async fn run(
     _store: SessionStore,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("Hermorah desktop requires the `desktop` Cargo feature.");
-    println!("Build with: cargo run --features desktop -- desktop");
+    println!("Build with the default desktop feature: cargo run -- desktop");
     Ok(())
 }
 

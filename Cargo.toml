@@ -8,7 +8,7 @@ readme = "README.md"
 repository = "https://github.com/larsn03/hermorah"
 
 [features]
-default = []
+default = ["desktop"]
 desktop = ["dep:gpui", "dep:gpui_platform"]
 desktop-x11 = ["desktop", "gpui/x11", "gpui_platform/x11"]
 

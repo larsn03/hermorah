@@ -10,8 +10,12 @@ role-played character.
 
 ## Quick start
 
+Build one binary containing both frontends, then run either interface:
+
 ```bash
-cargo run
+make build
+make run       # terminal UI
+make desktop   # native desktop UI
 ```
 
 A fresh installation uses the offline `echo/demo` provider, so the terminal is
@@ -31,7 +35,7 @@ Other invocation forms are:
 cargo run -- /path/to/project
 cargo run -- --dir /path/to/project --model echo/demo
 cargo run -- doctor
-cargo run --features desktop -- desktop
+cargo run -- desktop
 ```
 
 The desktop uses a custom client-side titlebar with drag, double-click zoom,
@@ -65,17 +69,15 @@ The [`Makefile`](Makefile) provides the same commands without typing Cargo
 arguments:
 
 ```bash
-make run          # terminal chat
-make run-project  # chat rooted at the current directory
-make desktop      # Wayland native desktop UI
-make desktop-x11  # X11 native desktop UI (requires X11 development libraries)
-make build        # debug build
-make release      # optimized build
+make build        # one debug binary with terminal and desktop UIs
+make run          # terminal UI
+make desktop      # native desktop UI
+make release      # optimized binary with both UIs
 make check        # formatting, Clippy, tests, and desktop checks
 ```
 
-Use `make build-desktop`, `make release-desktop`, `make doctor`, `make test`,
-`make fmt`, `make clean`, or `make install` for the other common tasks.
+Use `make doctor`, `make test`, `make fmt`, `make clean`, or `make install` for
+the other common tasks.
 
 ### Terminal editing, scrolling, and completion
 
@@ -204,7 +206,6 @@ make check
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo check --features desktop --all-targets
 cargo check --features desktop-x11 --all-targets
 ```
 
