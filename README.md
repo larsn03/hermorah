@@ -192,7 +192,9 @@ callers block unmatched `ask` calls.
 
 Sessions are append-only JSONL records below `~/.hermorah/sessions/`. Empty
 sessions are not saved. Use `/resume` in the terminal or the desktop session
-sidebar to resume a saved conversation.
+sidebar to resume a saved conversation. The complete saved conversation,
+including reasoning, attachments, tool calls, and tool results, is restored in
+both frontends.
 
 ## Development
 

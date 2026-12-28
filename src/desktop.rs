@@ -392,6 +392,11 @@ impl DesktopView {
         if self.running {
             self.runtime.cancel();
         }
+        let restored = self
+            .store
+            .load(&session.session_id)
+            .map(|saved| Transcript::from_messages(&saved.messages))
+            .unwrap_or_default();
         match AgentRuntime::resume(
             self.config.clone(),
             session.workspace.clone(),
@@ -404,7 +409,8 @@ impl DesktopView {
                 self.runtime = Arc::new(runtime);
                 self.workspace = self.runtime.workspace().cloned();
                 self.active_session = session.session_id.clone();
-                self.transcript = Transcript::new();
+                self.transcript = restored;
+                self.running = false;
                 self.collapse_all_tools = false;
                 self.collapse_all_thinking = false;
                 self.transcript

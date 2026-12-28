@@ -1,4 +1,4 @@
-use crate::types::{PermissionRequest, ToolCall, ToolResult};
+use crate::types::{Message, PermissionRequest, ToolCall, ToolResult};
 
 /// A frontend-independent representation of the visible conversation. Keeping
 /// events structured lets the terminal and desktop render the same information
@@ -52,25 +52,115 @@ impl Transcript {
         self.entries.is_empty()
     }
 
+    /// Rebuild a complete visible transcript from messages saved in a session.
+    /// Saved messages are already complete values, so unlike streaming deltas
+    /// they are restored directly without coalescing or size-based trimming.
+    pub fn from_messages(messages: &[Message]) -> Self {
+        let mut transcript = Self::new();
+        for message in messages {
+            match message.role.as_str() {
+                "user" => {
+                    transcript.close_assistant();
+                    if let Some(text) = message.content.as_deref().filter(|text| !text.is_empty()) {
+                        transcript.entries.push(TranscriptEntry::User {
+                            text: text.to_string(),
+                        });
+                    }
+                    for attachment in &message.attachments {
+                        transcript.entries.push(TranscriptEntry::Notice {
+                            text: format!(
+                                "Attached: {} ({})",
+                                attachment.name, attachment.media_type
+                            ),
+                        });
+                    }
+                }
+                "assistant" => {
+                    transcript.close_assistant();
+                    if let Some(reasoning) =
+                        message.reasoning.as_deref().filter(|text| !text.is_empty())
+                    {
+                        let id = transcript.next_thinking_id;
+                        transcript.next_thinking_id += 1;
+                        transcript.entries.push(TranscriptEntry::Thinking {
+                            id,
+                            text: reasoning.to_string(),
+                        });
+                    }
+                    if let Some(text) = message.content.as_deref().filter(|text| !text.is_empty()) {
+                        transcript.entries.push(TranscriptEntry::Assistant {
+                            text: text.to_string(),
+                        });
+                        transcript.assistant_open = true;
+                    }
+                    for call in &message.tool_calls {
+                        transcript.close_assistant();
+                        transcript.entries.push(TranscriptEntry::Tool {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            arguments: call.arguments.to_string(),
+                            result: None,
+                        });
+                    }
+                }
+                "tool" => {
+                    transcript.close_assistant();
+                    let call_id = message.tool_call_id.clone().unwrap_or_default();
+                    let name = message.name.clone().unwrap_or_else(|| "tool".into());
+                    let result = message.tool_result.clone().unwrap_or_else(|| ToolResult {
+                        // Legacy sessions did not persist success/diff. A tool
+                        // message still contains the output, so show it with a
+                        // conservative fallback rather than dropping the call.
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        success: true,
+                        content: message.content.clone().unwrap_or_default(),
+                        diff: None,
+                    });
+                    let existing = transcript.entries.iter().rposition(|entry| {
+                        matches!(
+                            entry,
+                            TranscriptEntry::Tool { id, .. } if id == &call_id
+                        )
+                    });
+                    if let Some(index) = existing {
+                        if let TranscriptEntry::Tool { result: saved, .. } =
+                            &mut transcript.entries[index]
+                        {
+                            *saved = Some(result);
+                        }
+                    } else {
+                        transcript.entries.push(TranscriptEntry::Tool {
+                            id: call_id,
+                            name,
+                            arguments: String::from("{}"),
+                            result: Some(result),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        transcript.finish();
+        transcript
+    }
+
     pub fn user(&mut self, text: impl Into<String>) {
         self.close_assistant();
         self.entries
             .push(TranscriptEntry::User { text: text.into() });
-        self.trim();
     }
 
     pub fn notice(&mut self, text: impl Into<String>) {
         self.close_assistant();
         self.entries
             .push(TranscriptEntry::Notice { text: text.into() });
-        self.trim();
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
         self.close_assistant();
         self.entries
             .push(TranscriptEntry::Error { text: text.into() });
-        self.trim();
     }
 
     pub fn assistant_delta(&mut self, text: &str) {
@@ -83,7 +173,6 @@ impl Transcript {
         if let Some(TranscriptEntry::Assistant { text: current }) = self.entries.last_mut() {
             current.push_str(text);
         }
-        self.trim();
     }
 
     pub fn thinking_delta(&mut self, text: &str) {
@@ -98,7 +187,6 @@ impl Transcript {
                 text: text.into(),
             });
         }
-        self.trim();
     }
 
     pub fn tool_started(&mut self, call: &ToolCall) {
@@ -109,7 +197,6 @@ impl Transcript {
             arguments: call.arguments.to_string(),
             result: None,
         });
-        self.trim();
     }
 
     pub fn tool_finished(&mut self, result: &ToolResult) {
@@ -132,13 +219,11 @@ impl Transcript {
                 result: Some(result.clone()),
             });
         }
-        self.trim();
     }
 
     pub fn permission(&mut self, request: PermissionRequest) {
         self.close_assistant();
         self.entries.push(TranscriptEntry::Permission { request });
-        self.trim();
     }
 
     pub fn finish(&mut self) {
@@ -147,51 +232,6 @@ impl Transcript {
 
     fn close_assistant(&mut self) {
         self.assistant_open = false;
-    }
-
-    fn trim(&mut self) {
-        let total = self.entries.iter().map(entry_len).sum::<usize>();
-        if total <= 60_000 {
-            return;
-        }
-        let target = 40_000;
-        let mut removed = 0;
-        while removed < total.saturating_sub(target) && self.entries.len() > 1 {
-            removed += entry_len(&self.entries[0]);
-            self.entries.remove(0);
-        }
-        self.assistant_open =
-            matches!(self.entries.last(), Some(TranscriptEntry::Assistant { .. }));
-    }
-}
-
-fn entry_len(entry: &TranscriptEntry) -> usize {
-    match entry {
-        TranscriptEntry::User { text }
-        | TranscriptEntry::Assistant { text }
-        | TranscriptEntry::Thinking { text, .. }
-        | TranscriptEntry::Notice { text }
-        | TranscriptEntry::Error { text } => text.len(),
-        TranscriptEntry::Tool {
-            name,
-            arguments,
-            result,
-            ..
-        } => {
-            name.len()
-                + arguments.len()
-                + result
-                    .as_ref()
-                    .map(|result| {
-                        result.content.len() + result.diff.as_ref().map_or(0, String::len)
-                    })
-                    .unwrap_or(0)
-        }
-        TranscriptEntry::Permission { request } => {
-            request.call.name.len()
-                + request.reason.len()
-                + request.preview.as_ref().map_or(0, String::len)
-        }
     }
 }
 
@@ -243,5 +283,44 @@ mod tests {
         assert!(
             matches!(&transcript.entries()[2], TranscriptEntry::Assistant { text } if text == "after")
         );
+    }
+
+    #[test]
+    fn saved_messages_restore_the_whole_chat() {
+        let call = ToolCall::new("call-1", "read", json!({"path": "note.txt"}));
+        let long_text = "x".repeat(70_000);
+        let mut assistant = Message::assistant(Some(long_text.clone()), vec![call.clone()]);
+        assistant.reasoning = Some("saved reasoning".into());
+        let result = ToolResult {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            success: false,
+            content: "saved failure".into(),
+            diff: Some("saved diff".into()),
+        };
+        let messages = vec![
+            Message::user("first question"),
+            assistant,
+            Message::tool(&call, &result),
+        ];
+        let transcript = Transcript::from_messages(&messages);
+        assert_eq!(transcript.entries().len(), 4);
+        assert!(matches!(
+            &transcript.entries()[0],
+            TranscriptEntry::User { text } if text == "first question"
+        ));
+        assert!(matches!(
+            &transcript.entries()[1],
+            TranscriptEntry::Thinking { text, .. } if text == "saved reasoning"
+        ));
+        assert!(matches!(
+            &transcript.entries()[2],
+            TranscriptEntry::Assistant { text } if text == &long_text
+        ));
+        assert!(matches!(
+            &transcript.entries()[3],
+            TranscriptEntry::Tool { result: Some(result), .. }
+                if !result.success && result.diff.as_deref() == Some("saved diff")
+        ));
     }
 }

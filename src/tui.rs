@@ -784,6 +784,10 @@ fn handle_picker_key(
                 if state.running {
                     runtime.cancel();
                 }
+                let restored = store
+                    .load(&selected.session_id)
+                    .map(|session| Transcript::from_messages(&session.messages))
+                    .unwrap_or_default();
                 match AgentRuntime::resume(
                     config.clone(),
                     selected.workspace.clone(),
@@ -796,6 +800,13 @@ fn handle_picker_key(
                         *workspace = new_runtime.workspace().cloned();
                         *runtime = Arc::new(new_runtime);
                         state.picker = None;
+                        state.transcript = restored;
+                        state.collapse_all_tools = false;
+                        state.collapse_all_thinking = false;
+                        state.scroll_offset = 0;
+                        state.scroll_max = 0;
+                        state.follow_output = true;
+                        state.running = false;
                         state.append(&format!("Resumed session {}.\n", selected.session_id));
                     }
                     Err(error) => {

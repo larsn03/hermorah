@@ -141,6 +141,8 @@ environment variables remain preferable for hosted credentials.
 Sessions are append-only, versioned JSONL files under the user state directory.
 They record the workspace, model, messages, tool results, and permission changes
 so a session can be resumed without losing its history. Empty sessions are not saved.
+Resuming restores the complete saved conversation in both the terminal and
+desktop frontends; scrolling and collapsing remain available for the full history.
 
 ## 5. Pi-style permissions
 

@@ -53,6 +53,11 @@ pub struct Message {
     pub reasoning: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Complete tool output metadata is persisted for new sessions. Older
+    /// session files predate this field and remain readable through serde's
+    /// default value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_result: Option<ToolResult>,
 }
 
 impl Message {
@@ -65,6 +70,7 @@ impl Message {
             name: None,
             reasoning: None,
             attachments: Vec::new(),
+            tool_result: None,
         }
     }
 
@@ -77,6 +83,7 @@ impl Message {
             name: None,
             reasoning: None,
             attachments: Vec::new(),
+            tool_result: None,
         }
     }
 
@@ -89,6 +96,7 @@ impl Message {
             name: None,
             reasoning: None,
             attachments: Vec::new(),
+            tool_result: None,
         }
     }
 
@@ -101,6 +109,7 @@ impl Message {
             name: Some(call.name.clone()),
             reasoning: None,
             attachments: Vec::new(),
+            tool_result: Some(result.clone()),
         }
     }
 }
