@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, PermissionMode};
 use crate::types::ToolCall;
 use glob::Pattern;
 use serde_json::Value;
@@ -168,7 +168,7 @@ fn argument_string(call: &ToolCall, key: &str) -> String {
 
 pub fn rule_for_call(call: &ToolCall) -> String {
     let (kind, pattern) = match call.name.as_str() {
-        "bash" => (RuleKind::Bash, argument_string(call, "command")),
+        "bash" | "background" => (RuleKind::Bash, argument_string(call, "command")),
         "read" => (RuleKind::Read, argument_string(call, "path")),
         "write" => (RuleKind::Write, argument_string(call, "path")),
         "edit" => (RuleKind::Edit, argument_string(call, "path")),
@@ -200,8 +200,35 @@ pub fn evaluate(
     workspace: Option<&Path>,
     plan_mode: bool,
 ) -> Result<GateDecision, PermissionError> {
-    check_confinement(call, workspace)?;
-    if plan_mode {
+    evaluate_with_mode(
+        config,
+        call,
+        workspace,
+        &[],
+        if plan_mode {
+            PermissionMode::Plan
+        } else {
+            PermissionMode::Manual
+        },
+    )
+}
+
+/// Evaluate the same gate with additional workspace roots and an optional
+/// user-selectable permission mode. Deny rules always win, including in
+/// dont-ask and bypass modes.
+pub fn evaluate_with_mode(
+    config: &Config,
+    call: &ToolCall,
+    workspace: Option<&Path>,
+    additional: &[PathBuf],
+    mode: PermissionMode,
+) -> Result<GateDecision, PermissionError> {
+    let roots: Vec<&Path> = workspace
+        .into_iter()
+        .chain(additional.iter().map(PathBuf::as_path))
+        .collect();
+    check_confinement_multi(call, &roots)?;
+    if mode == PermissionMode::Plan {
         if matches!(call.name.as_str(), "write" | "edit") {
             return Ok(GateDecision::Deny(
                 "planning is read-only; write tools are disabled".into(),
@@ -219,14 +246,31 @@ pub fn evaluate(
         }
     }
 
-    if let Some(rule) = matching_rule(&config.permissions.deny, call, workspace)? {
+    if let Some(rule) = matching_rule(&config.permissions.deny, call, &roots)? {
         return Ok(GateDecision::Deny(format!("denied by rule {rule}")));
     }
-    if let Some(rule) = matching_rule(&config.permissions.ask, call, workspace)? {
-        return Ok(GateDecision::Ask(format!("matched ask rule {rule}")));
+    if mode != PermissionMode::DontAsk && mode != PermissionMode::Bypass {
+        if let Some(rule) = matching_rule(&config.permissions.ask, call, &roots)? {
+            return Ok(GateDecision::Ask(format!("matched ask rule {rule}")));
+        }
     }
-    if matching_rule(&config.permissions.allow, call, workspace)?.is_some() {
+    if matching_rule(&config.permissions.allow, call, &roots)?.is_some() {
         return Ok(GateDecision::Allow);
+    }
+    if matches!(mode, PermissionMode::DontAsk | PermissionMode::Bypass) {
+        return Ok(GateDecision::Allow);
+    }
+    if mode == PermissionMode::AcceptEdits && matches!(call.name.as_str(), "write" | "edit") {
+        return Ok(GateDecision::Allow);
+    }
+    if mode == PermissionMode::Auto && is_safe_call(call) {
+        return Ok(GateDecision::Allow);
+    }
+    if mode == PermissionMode::Auto {
+        return Ok(GateDecision::Ask(format!(
+            "auto mode requires confirmation for {}",
+            call.name
+        )));
     }
     Ok(match config.permissions.default {
         crate::config::PermissionDecision::Allow => GateDecision::Allow,
@@ -239,14 +283,26 @@ pub fn evaluate(
     })
 }
 
+fn is_safe_call(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        "read" | "glob" | "grep" | "web_search" | "web_fetch" | "todo" | "skill_list"
+    )
+}
+
 fn matching_rule(
     rules: &[String],
     call: &ToolCall,
-    workspace: Option<&Path>,
+    roots: &[&Path],
 ) -> Result<Option<String>, PermissionError> {
     for spec in rules {
         let rule = PermissionRule::parse(spec)?;
-        if rule.matches(call, workspace) {
+        let matched = if roots.is_empty() {
+            rule.matches(call, None)
+        } else {
+            roots.iter().any(|root| rule.matches(call, Some(root)))
+        };
+        if matched {
             return Ok(Some(rule.spec()));
         }
     }
@@ -254,16 +310,18 @@ fn matching_rule(
 }
 
 pub fn check_confinement(call: &ToolCall, workspace: Option<&Path>) -> Result<(), PermissionError> {
+    let roots: Vec<&Path> = workspace.into_iter().collect();
+    check_confinement_multi(call, &roots)
+}
+
+pub fn check_confinement_multi(call: &ToolCall, roots: &[&Path]) -> Result<(), PermissionError> {
     let project_tool = matches!(
         call.name.as_str(),
         "read" | "write" | "edit" | "bash" | "glob" | "grep"
     );
-    if project_tool && workspace.is_none() {
+    if project_tool && roots.is_empty() {
         return Err(PermissionError::WorkspaceRequired(call.name.clone()));
     }
-    let Some(workspace) = workspace else {
-        return Ok(());
-    };
     match call.name.as_str() {
         "read" | "write" | "edit" => {
             let path = call
@@ -274,16 +332,27 @@ pub fn check_confinement(call: &ToolCall, workspace: Option<&Path>) -> Result<()
                     rule: call.name.clone(),
                     message: "path argument is required".into(),
                 })?;
-            resolve_path(workspace, path)?;
+            resolve_path_any(roots, path)?;
         }
         "glob" | "grep" => {
             if let Some(path) = call.arguments.get("path").and_then(Value::as_str) {
-                resolve_path(workspace, path)?;
+                resolve_path_any(roots, path)?;
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+pub fn resolve_path_any(roots: &[&Path], raw: &str) -> Result<PathBuf, PermissionError> {
+    let mut last_error = None;
+    for root in roots {
+        match resolve_path(root, raw) {
+            Ok(path) => return Ok(path),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| PermissionError::WorkspaceRequired("path".into())))
 }
 
 pub fn resolve_path(workspace: &Path, raw: &str) -> Result<PathBuf, PermissionError> {

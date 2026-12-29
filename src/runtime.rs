@@ -1,6 +1,11 @@
+use crate::background::BackgroundSupervisor;
+use crate::checkpoints::CheckpointStore;
+use crate::config::PermissionMode;
 use crate::config::{Config, ConfigError};
+use crate::hooks::HookRegistry;
+use crate::invocation::InvocationOptions;
 use crate::mcp::McpRegistry;
-use crate::permissions::{evaluate, rule_for_call, GateDecision};
+use crate::permissions::{evaluate_with_mode, resolve_path_any, rule_for_call, GateDecision};
 use crate::provider::{builtin_tool_schemas, ProviderClient};
 use crate::session::{SessionData, SessionError, SessionStore};
 use crate::skills::SkillRegistry;
@@ -8,11 +13,12 @@ use crate::tools::{execute_tool, preview_call};
 use crate::types::{
     Attachment, Event, Message, PermissionRequest, PermissionResponse, ToolCall, ToolResult,
 };
+use crate::workspace::Workspace;
 use async_trait::async_trait;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use thiserror::Error;
 use tokio::sync::{mpsc::UnboundedSender, Mutex, RwLock};
 
@@ -32,6 +38,16 @@ pub trait PermissionDriver: Send + Sync {
 
     fn interactive(&self) -> bool {
         true
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AlwaysPermission;
+
+#[async_trait]
+impl PermissionDriver for AlwaysPermission {
+    async fn request(&self, _request: PermissionRequest) -> PermissionResponse {
+        PermissionResponse::Always
     }
 }
 
@@ -82,6 +98,7 @@ impl PermissionDriver for ChannelPermissionDriver {
 pub struct AgentRuntime {
     config: RwLock<Config>,
     workspace: Option<PathBuf>,
+    additional_workspaces: StdRwLock<Vec<PathBuf>>,
     store: SessionStore,
     session: SessionData,
     provider: ProviderClient,
@@ -91,8 +108,12 @@ pub struct AgentRuntime {
     cancelled: AtomicBool,
     next_request_id: AtomicU64,
     plan_mode: bool,
+    invocation: InvocationOptions,
     skills: SkillRegistry,
     mcp: Mutex<McpRegistry>,
+    background: BackgroundSupervisor,
+    checkpoints: CheckpointStore,
+    hooks: HookRegistry,
 }
 
 impl AgentRuntime {
@@ -146,8 +167,12 @@ impl AgentRuntime {
         let messages = session.messages.clone();
         let skills = SkillRegistry::discover(workspace.as_deref());
         let mcp = McpRegistry::new(config.mcp.clone(), workspace.clone());
+        let background = BackgroundSupervisor::new(events.clone());
+        let checkpoints = CheckpointStore::new(crate::state::state_dir().join("checkpoints"));
+        let hooks = HookRegistry::discover(workspace.as_deref());
         Self {
             config: RwLock::new(config),
+            additional_workspaces: StdRwLock::new(session.additional_workspaces.clone()),
             workspace,
             store,
             session,
@@ -158,17 +183,111 @@ impl AgentRuntime {
             cancelled: AtomicBool::new(false),
             next_request_id: AtomicU64::new(1),
             plan_mode,
+            invocation: InvocationOptions::default(),
             skills,
             mcp: Mutex::new(mcp),
+            background,
+            checkpoints,
+            hooks,
         }
+    }
+
+    pub fn set_invocation_options(&mut self, options: InvocationOptions) {
+        self.invocation = options;
     }
 
     pub fn session_id(&self) -> &str {
         &self.session.session_id
     }
 
+    pub fn background(&self) -> &BackgroundSupervisor {
+        &self.background
+    }
+
+    pub fn checkpoints(&self) -> &CheckpointStore {
+        &self.checkpoints
+    }
+
+    pub fn restore_checkpoint(&self, id: &str) -> Result<PathBuf, String> {
+        let checkpoint = self
+            .checkpoints
+            .get(id)
+            .map_err(|error| error.to_string())?;
+        let roots: Vec<PathBuf> = self
+            .workspace
+            .iter()
+            .cloned()
+            .chain(
+                self.additional_workspaces
+                    .read()
+                    .expect("workspace lock")
+                    .iter()
+                    .cloned(),
+            )
+            .collect();
+        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        crate::permissions::resolve_path_any(&root_refs, &checkpoint.path.to_string_lossy())
+            .map_err(|error| error.to_string())?;
+        self.checkpoints
+            .restore(id)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn workspace(&self) -> Option<&PathBuf> {
         self.workspace.as_ref()
+    }
+
+    pub fn additional_workspaces(&self) -> Vec<PathBuf> {
+        self.additional_workspaces
+            .read()
+            .expect("workspace lock")
+            .clone()
+    }
+
+    pub fn add_workspace(&self, path: &Path) -> Result<(), String> {
+        let path =
+            crate::workspace::canonicalize_directory(path).map_err(|error| error.to_string())?;
+        let mut roots = self
+            .additional_workspaces
+            .write()
+            .map_err(|_| "workspace lock is poisoned".to_string())?;
+        if !roots.contains(&path) {
+            roots.push(path.clone());
+        }
+        self.store
+            .append_metadata(
+                &self.session,
+                crate::session::SessionMetadata {
+                    additional_workspaces: roots.clone(),
+                    ..crate::session::SessionMetadata::default()
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub fn with_workspace(
+        config: Config,
+        workspace: Workspace,
+        store: SessionStore,
+        events: UnboundedSender<Event>,
+    ) -> Result<Self, RuntimeError> {
+        let session = store.start_with_metadata(
+            workspace.primary.as_deref(),
+            &config.model,
+            crate::session::SessionMetadata {
+                additional_workspaces: workspace.additional.clone(),
+                ..crate::session::SessionMetadata::default()
+            },
+        )?;
+        Ok(Self::from_session(
+            config,
+            workspace.primary,
+            store,
+            session,
+            events,
+            false,
+        ))
     }
 
     pub fn cancel(&self) {
@@ -177,6 +296,10 @@ impl AgentRuntime {
 
     pub async fn config(&self) -> Config {
         self.config.read().await.clone()
+    }
+
+    pub async fn set_config(&self, config: Config) {
+        *self.config.write().await = config;
     }
 
     pub async fn messages(&self) -> Vec<Message> {
@@ -197,6 +320,34 @@ impl AgentRuntime {
     ) {
         let _turn = self.turn_lock.lock().await;
         self.cancelled.store(false, Ordering::SeqCst);
+        let session_hook = self
+            .hooks
+            .run_event(
+                "session",
+                &serde_json::json!({"session_id": self.session.session_id, "workspace": self.workspace}),
+            )
+            .await;
+        let session_outcome = match session_hook {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.emit_error(&format!("Session hook error: {error}"));
+                self.finish(false);
+                return;
+            }
+        };
+        if let Some(outcome) = session_outcome {
+            if outcome.decision == crate::hooks::HookDecision::Deny {
+                self.emit_error(&format!(
+                    "Session hook denied the turn{}",
+                    outcome.message.unwrap_or_default()
+                ));
+                self.finish(false);
+                return;
+            }
+            if let Some(message) = outcome.message {
+                let _ = self.events.send(Event::Info { message });
+            }
+        }
         let mut user = Message::user(input);
         user.attachments = attachments;
         {
@@ -209,14 +360,23 @@ impl AgentRuntime {
             return;
         }
 
-        for _ in 0..self.config.read().await.agent.max_turns {
+        let max_turns = {
+            let config = self.config.read().await;
+            self.invocation.max_turns.unwrap_or(config.agent.max_turns)
+        };
+        for _ in 0..max_turns {
             if self.cancelled.load(Ordering::SeqCst) {
                 self.finish(true);
                 return;
             }
             let (provider, model) = {
                 let config = self.config.read().await;
-                match config.provider_for_model(&config.model) {
+                let selected_model = self
+                    .invocation
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| config.model.clone());
+                match config.provider_for_model(&selected_model) {
                     Ok((provider, model)) => (provider.clone(), model.clone()),
                     Err(error) => {
                         self.emit_error(&error.to_string());
@@ -280,15 +440,79 @@ impl AgentRuntime {
     /// public so non-interactive callers and tests can use exactly the same
     /// permission path as a full agent turn.
     pub async fn execute_call(&self, call: &ToolCall, driver: &dyn PermissionDriver) -> ToolResult {
+        let mut call = call.clone();
+        if self.invocation.excluded_tools.contains(&call.name)
+            || self
+                .invocation
+                .allowed_tools
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&call.name))
+        {
+            let result =
+                ToolResult::error(&call, "Blocked: tool is not enabled for this invocation");
+            let _ = self.events.send(Event::ToolFinished {
+                result: result.clone(),
+            });
+            return result;
+        }
+        let hook = self.hooks.run("tool", &call).await;
+        if let Some(outcome) = match hook {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let result = ToolResult::error(&call, format!("Blocked: hook error: {error}"));
+                let _ = self.events.send(Event::ToolFinished {
+                    result: result.clone(),
+                });
+                return result;
+            }
+        } {
+            match outcome.decision {
+                crate::hooks::HookDecision::Deny => {
+                    let result = ToolResult::error(
+                        &call,
+                        format!(
+                            "Blocked: hook denied call{}",
+                            outcome.message.unwrap_or_default()
+                        ),
+                    );
+                    let _ = self.events.send(Event::ToolFinished {
+                        result: result.clone(),
+                    });
+                    return result;
+                }
+                crate::hooks::HookDecision::Transform => {
+                    if let Some(value) = outcome.arguments {
+                        let value = value.get("arguments").cloned().unwrap_or(value);
+                        if value.is_object() {
+                            call.arguments = value;
+                        }
+                    }
+                }
+                crate::hooks::HookDecision::Allow => {}
+            }
+        }
         let _ = self.events.send(Event::ToolStarted { call: call.clone() });
         let decision = {
             let config = self.config.read().await;
-            evaluate(&config, call, self.workspace.as_deref(), self.plan_mode)
+            let mode = if self.plan_mode {
+                PermissionMode::Plan
+            } else {
+                self.invocation
+                    .permission_mode
+                    .unwrap_or(config.permissions.mode)
+            };
+            evaluate_with_mode(
+                &config,
+                &call,
+                self.workspace.as_deref(),
+                &self.additional_workspaces.read().expect("workspace lock"),
+                mode,
+            )
         };
         let decision = match decision {
             Ok(decision) => decision,
             Err(error) => {
-                let result = ToolResult::error(call, error.to_string());
+                let result = ToolResult::error(&call, error.to_string());
                 let _ = self.events.send(Event::ToolFinished {
                     result: result.clone(),
                 });
@@ -296,12 +520,12 @@ impl AgentRuntime {
             }
         };
         let mut result = match decision {
-            GateDecision::Allow => self.run_tool(call).await,
-            GateDecision::Deny(reason) => ToolResult::error(call, format!("Blocked: {reason}")),
+            GateDecision::Allow => self.run_tool(&call).await,
+            GateDecision::Deny(reason) => ToolResult::error(&call, format!("Blocked: {reason}")),
             GateDecision::Ask(reason) => {
                 if !driver.interactive() {
                     ToolResult::error(
-                        call,
+                        &call,
                         format!("Blocked: {reason}; non-interactive callers require an explicit allow rule"),
                     )
                 } else {
@@ -310,8 +534,8 @@ impl AgentRuntime {
                         id: request_id,
                         call: call.clone(),
                         reason,
-                        preview: preview_call(call, self.workspace.as_deref()),
-                        rule: rule_for_call(call),
+                        preview: preview_call(&call, self.tool_workspace(&call).as_deref()),
+                        rule: rule_for_call(&call),
                         non_interactive: false,
                     };
                     let _ = self.events.send(Event::PermissionRequested {
@@ -327,19 +551,24 @@ impl AgentRuntime {
                         self.emit_error(&format!("could not save permission decision: {error}"));
                     }
                     match response {
-                        PermissionResponse::Once => self.run_tool(call).await,
+                        PermissionResponse::Once => self.run_tool(&call).await,
                         PermissionResponse::Deny => {
-                            ToolResult::error(call, "Blocked: permission denied by user")
+                            ToolResult::error(&call, "Blocked: permission denied by user")
                         }
                         PermissionResponse::Always => {
-                            let rule = rule_for_call(call);
+                            let rule = rule_for_call(&call);
                             let mut config = self.config.write().await;
                             if !config.permissions.allow.contains(&rule) {
                                 config.permissions.allow.push(rule.clone());
                             }
+                            if let Err(error) = config.save_user() {
+                                self.emit_error(&format!(
+                                    "could not persist permission rule: {error}"
+                                ));
+                            }
                             drop(config);
                             let _ = self.events.send(Event::PermissionChanged { rule });
-                            self.run_tool(call).await
+                            self.run_tool(&call).await
                         }
                     }
                 }
@@ -354,7 +583,75 @@ impl AgentRuntime {
         result
     }
 
+    fn tool_workspace(&self, call: &ToolCall) -> Option<PathBuf> {
+        let roots: Vec<PathBuf> = self
+            .workspace
+            .iter()
+            .cloned()
+            .chain(
+                self.additional_workspaces
+                    .read()
+                    .expect("workspace lock")
+                    .iter()
+                    .cloned(),
+            )
+            .collect();
+        let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+        if let Some(raw) = call.arguments.get("path").and_then(Value::as_str) {
+            if let Ok(path) = resolve_path_any(&root_refs, raw) {
+                if let Some(root) = roots.into_iter().find(|root| path.starts_with(root)) {
+                    return Some(root);
+                }
+            }
+        }
+        self.workspace.clone().or_else(|| {
+            self.additional_workspaces
+                .read()
+                .expect("workspace lock")
+                .first()
+                .cloned()
+        })
+    }
+
     async fn run_tool(&self, call: &ToolCall) -> ToolResult {
+        if matches!(call.name.as_str(), "write" | "edit") {
+            if let (Some(workspace), Some(raw)) = (
+                self.tool_workspace(call),
+                call.arguments.get("path").and_then(Value::as_str),
+            ) {
+                if let Ok(path) = crate::permissions::resolve_path(&workspace, raw) {
+                    let old_bytes = match std::fs::read(&path) {
+                        Ok(bytes) => Some(bytes),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(_) => None,
+                    };
+                    if let Ok(checkpoint) =
+                        self.checkpoints
+                            .create(&self.session.session_id, &path, old_bytes)
+                    {
+                        let _ = self
+                            .store
+                            .append_checkpoint(&self.session, &checkpoint.id, &path);
+                    }
+                }
+            }
+        }
+        if call.name == "background" {
+            let command = call
+                .arguments
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let Some(workspace) = self.tool_workspace(call) else {
+                return ToolResult::error(call, "workspace is required for the background tool");
+            };
+            return match self.background.spawn(command, &workspace).await {
+                Ok(task_id) => {
+                    ToolResult::new(call, true, format!("Started background task {task_id}"))
+                }
+                Err(error) => ToolResult::error(call, error.to_string()),
+            };
+        }
         if matches!(call.name.as_str(), "skill_list" | "skill_read") {
             return self.skills.execute(call);
         }
@@ -367,8 +664,11 @@ impl AgentRuntime {
                 .await
                 .unwrap_or_else(|| ToolResult::error(call, "MCP tool is not registered"));
         }
-        let config = self.config.read().await;
-        match execute_tool(call, self.workspace.as_deref(), &config).await {
+        let mut config = self.config.read().await.clone();
+        if let Some(limit) = self.invocation.output_char_limit {
+            config.agent.output_char_limit = limit;
+        }
+        match execute_tool(call, self.tool_workspace(call).as_deref(), &config).await {
             Ok(result) => result,
             Err(error) => ToolResult::error(call, error.to_string()),
         }
@@ -378,20 +678,53 @@ impl AgentRuntime {
         let mut schemas = builtin_tool_schemas();
         schemas.extend(self.skills.schemas());
         schemas.extend(self.mcp.lock().await.schemas());
+        schemas.retain(|schema| {
+            let name = schema
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            !self.invocation.excluded_tools.contains(name)
+                && self
+                    .invocation
+                    .allowed_tools
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(name))
+        });
         schemas
     }
 
     async fn provider_history(&self) -> Vec<Message> {
-        let mut history = vec![Message::system(self.system_prompt().await)];
-        history.extend(self.messages.lock().await.iter().cloned());
+        let messages = self.messages.lock().await;
+        let summaries: Vec<String> = messages
+            .iter()
+            .filter(|message| message.role == "system")
+            .filter_map(|message| message.content.clone())
+            .collect();
+        let mut initial = Message::system(self.system_prompt().await);
+        if !summaries.is_empty() {
+            initial.content = Some(format!(
+                "{}\n\nCompacted context:\n{}",
+                initial.content.unwrap_or_default(),
+                summaries.join("\n\n")
+            ));
+        }
+        let mut history = vec![initial];
+        history.extend(
+            messages
+                .iter()
+                .filter(|message| message.role != "system")
+                .cloned(),
+        );
         history
     }
 
     async fn system_prompt(&self) -> String {
-        let mut prompt = String::from(
-            "You are Hermorah, a practical local AI agent. Use the available tools when they help. \
-             Be concise, explain important actions, and never claim that a tool succeeded without a result.",
-        );
+        let mut prompt = self.invocation.system_prompt.clone().unwrap_or_else(|| {
+            String::from(
+                "You are Hermorah, a practical local AI agent. Use the available tools when they help. \
+                 Be concise, explain important actions, and never claim that a tool succeeded without a result.",
+            )
+        });
         if let Some(workspace) = &self.workspace {
             prompt.push_str(&format!(
                 "\n\nWorkspace: {}. Project file and shell tools are confined to this directory.",
@@ -402,9 +735,26 @@ impl AgentRuntime {
                 "\n\nGeneral chat has no project workspace. Project file and shell tools are unavailable until a workspace is selected.",
             );
         }
+        let additional_workspaces = self
+            .additional_workspaces
+            .read()
+            .expect("workspace lock")
+            .clone();
+        if !additional_workspaces.is_empty() {
+            prompt.push_str("\n\nAdditional workspace directories:");
+            for path in &additional_workspaces {
+                prompt.push_str(&format!("\n- {}", path.display()));
+            }
+        }
         if self.plan_mode {
             prompt.push_str("\n\nPlanning mode is read-only. Do not request write tools; MCP tools are disabled in planning mode.");
         }
+        let config = self.config.read().await;
+        prompt.push_str(&crate::memory::system_prompt(
+            self.workspace.as_deref(),
+            &config.memory,
+        ));
+        drop(config);
         prompt.push_str(&self.skills.system_prompt());
         let mcp_summary = self.mcp.lock().await.summary();
         if !mcp_summary.starts_with("No MCP servers") {
@@ -429,6 +779,55 @@ impl AgentRuntime {
         status
     }
 
+    /// Compact the saved conversation through the configured provider. The
+    /// append-only journal keeps the compaction record, while the in-memory
+    /// and resumed history contains only the summary and retained messages.
+    pub async fn compact(&self) -> Result<String, String> {
+        let _turn = self.turn_lock.lock().await;
+        let (provider, model) = {
+            let config = self.config.read().await;
+            let selected = self
+                .invocation
+                .model
+                .clone()
+                .unwrap_or_else(|| config.model.clone());
+            config
+                .provider_for_model(&selected)
+                .map(|(provider, model)| (provider.clone(), model.clone()))
+                .map_err(|error| error.to_string())?
+        };
+        let mut history = self.provider_history().await;
+        history.push(Message::user(
+            "Summarize the conversation so far for continued work. Preserve user requirements, decisions, tool results, and unresolved tasks. Return only the summary.",
+        ));
+        let (summary_events, _summary_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let output = self
+            .provider
+            .chat_with_tools(&provider, &model, &history, &[], &summary_events)
+            .await
+            .map_err(|error| error.to_string())?;
+        let summary = output
+            .content
+            .ok_or_else(|| "provider returned an empty compaction summary".to_string())?;
+        let messages = self.messages.lock().await;
+        let start = messages
+            .iter()
+            .rposition(|message| message.role == "user")
+            .unwrap_or_else(|| messages.len().saturating_sub(4));
+        let retained = messages[start..].to_vec();
+        drop(messages);
+        self.store
+            .append_compaction(&self.session, &summary, retained.clone())
+            .map_err(|error| error.to_string())?;
+        let mut compacted = vec![Message::system(summary.clone())];
+        compacted.extend(retained);
+        *self.messages.lock().await = compacted;
+        let _ = self.events.send(Event::Info {
+            message: "Conversation compacted; recent context retained.".into(),
+        });
+        Ok(summary)
+    }
+
     fn emit_error(&self, message: &str) {
         let _ = self.events.send(Event::Error {
             message: message.into(),
@@ -437,6 +836,22 @@ impl AgentRuntime {
 
     fn finish(&self, cancelled: bool) {
         let _ = self.events.send(Event::TurnFinished { cancelled });
+        let hooks = self.hooks.clone();
+        let events = self.events.clone();
+        let session_id = self.session.session_id.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(outcome)) = hooks
+                .run_event(
+                    "stop",
+                    &serde_json::json!({"session_id": session_id, "cancelled": cancelled}),
+                )
+                .await
+            {
+                if let Some(message) = outcome.message {
+                    let _ = events.send(Event::Info { message });
+                }
+            }
+        });
     }
 }
 

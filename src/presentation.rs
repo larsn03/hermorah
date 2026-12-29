@@ -48,6 +48,40 @@ impl Transcript {
         &self.entries
     }
 
+    /// Return readable transcript entries containing a case-insensitive query.
+    /// Both frontends can use this without duplicating transcript traversal.
+    pub fn search(&self, query: &str) -> Vec<String> {
+        let query = query.to_lowercase();
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let text = match entry {
+                    TranscriptEntry::User { text }
+                    | TranscriptEntry::Assistant { text }
+                    | TranscriptEntry::Thinking { text, .. }
+                    | TranscriptEntry::Notice { text }
+                    | TranscriptEntry::Error { text } => text.clone(),
+                    TranscriptEntry::Tool {
+                        name,
+                        arguments,
+                        result,
+                        ..
+                    } => format!(
+                        "{} {} {}",
+                        name,
+                        arguments,
+                        result
+                            .as_ref()
+                            .map(|result| result.content.as_str())
+                            .unwrap_or_default()
+                    ),
+                    TranscriptEntry::Permission { request } => request.call.name.clone(),
+                };
+                text.to_lowercase().contains(&query).then_some(text)
+            })
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

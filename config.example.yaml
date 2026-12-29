@@ -36,6 +36,45 @@ agent:
 
 ui:
   theme: dark
+  # Optional action-to-key bindings for both frontends. Defaults remain active.
+  # keybindings:
+  #   undo: ctrl+z
+  #   search: ctrl+r
+  #   editor: ctrl+e
+  # Render message bodies without Markdown styling for accessibility.
+  plain_text: false
+
+# Optional local instruction/memory discovery.
+memory:
+  enabled: false
+  # directory: /absolute/path/to/memory
+
+# Hooks are discovered from ~/.hermorah/hooks.yaml and project
+# .hermorah/hooks.yaml. Each entry needs event plus command or url.
+# hooks:
+#   hooks:
+#     - event: session
+#       command: "printf 'session started\\n'"
+#       trusted: true
+#     - event: stop
+#       url: http://localhost:9000/hooks/stop
+
+# Optional sandbox policy. The backend names supported by the validator are
+# bwrap, docker, seatbelt, wsl2, and none.
+# sandbox:
+#   enabled: false
+#   network: false
+#   backend: bwrap
+#   writable: []
+#   readonly: []
+
+# Named account profiles reuse provider credentials and the atomic config writer.
+# auth:
+#   profiles:
+#     work:
+#       provider: hosted
+#       api_key_env: EXAMPLE_API_KEY
+#       model: hosted/primary
 
 # Optional Model Context Protocol servers. Stdio uses command/args; HTTP uses url.
 # mcp:

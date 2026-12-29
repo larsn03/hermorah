@@ -720,6 +720,7 @@ pub fn builtin_tool_schemas() -> Vec<Value> {
         json!({"name":"write","description":"Write a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}),
         json!({"name":"edit","description":"Edit exact text in a workspace file.","input_schema":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"]}}),
         json!({"name":"bash","description":"Run one shell command with a timeout.","input_schema":{"type":"object","properties":{"command":{"type":"string"},"timeout_seconds":{"type":"integer"}},"required":["command"]}}),
+        json!({"name":"background","description":"Run a shell command in the background and return its stable task ID.","input_schema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}),
         json!({"name":"glob","description":"Find files in the workspace.","input_schema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}}),
         json!({"name":"grep","description":"Search workspace text.","input_schema":{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query"]}}),
         json!({"name":"web_search","description":"Search with SearXNG.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}),

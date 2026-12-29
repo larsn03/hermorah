@@ -1,5 +1,6 @@
 use crate::attachments;
 use crate::config::{Config, UiTheme};
+use crate::management;
 use crate::markdown::{parse as parse_markdown, MarkdownLine, MarkdownLineKind, MarkdownStyle};
 use crate::presentation::{Transcript, TranscriptEntry};
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
@@ -72,6 +73,11 @@ struct UiState {
     follow_output: bool,
     spinner_frame: usize,
     attachments: Vec<Attachment>,
+    undo: Vec<String>,
+    history: Vec<String>,
+    history_index: Option<usize>,
+    search: Option<String>,
+    queued: Vec<(String, Vec<Attachment>)>,
 }
 
 impl UiState {
@@ -96,6 +102,11 @@ impl UiState {
             follow_output: true,
             spinner_frame: 0,
             attachments: Vec::new(),
+            undo: Vec::new(),
+            history: Vec::new(),
+            history_index: None,
+            search: None,
+            queued: Vec::new(),
         }
     }
 
@@ -154,10 +165,59 @@ impl UiState {
         self.completion_prefix = None;
     }
 
+    fn remember(&mut self) {
+        self.undo.push(self.input.clone());
+        if self.undo.len() > 50 {
+            self.undo.remove(0);
+        }
+    }
+
+    fn restore_undo(&mut self) {
+        if let Some(input) = self.undo.pop() {
+            self.input = input;
+            self.cursor = self.input.len();
+            self.selection_anchor = None;
+            self.completion_prefix = None;
+            self.set_transient_status("Restored composer text.");
+        }
+    }
+
+    fn history_previous(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let index = self
+            .history_index
+            .map(|index| index.saturating_sub(1))
+            .unwrap_or(self.history.len() - 1);
+        self.history_index = Some(index);
+        self.input = self.history[index].clone();
+        self.cursor = self.input.len();
+        self.selection_anchor = None;
+        self.completion_prefix = None;
+    }
+
+    fn history_next(&mut self) {
+        let Some(index) = self.history_index else {
+            return;
+        };
+        if index + 1 >= self.history.len() {
+            self.history_index = None;
+            self.input.clear();
+        } else {
+            self.history_index = Some(index + 1);
+            self.input = self.history[index + 1].clone();
+        }
+        self.cursor = self.input.len();
+        self.selection_anchor = None;
+        self.completion_prefix = None;
+    }
+
     fn delete_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection_range() else {
             return false;
         };
+        self.remember();
         self.input.replace_range(start..end, "");
         self.cursor = start;
         self.selection_anchor = None;
@@ -167,6 +227,7 @@ impl UiState {
 
     fn replace_selection(&mut self, text: &str) {
         let (start, end) = self.selection_range().unwrap_or((self.cursor, self.cursor));
+        self.remember();
         self.input.replace_range(start..end, text);
         self.cursor = start + text.len();
         self.selection_anchor = None;
@@ -187,6 +248,7 @@ impl UiState {
         }
         if let Some(character) = self.input[..self.cursor].chars().next_back() {
             let start = self.cursor - character.len_utf8();
+            self.remember();
             self.input.replace_range(start..self.cursor, "");
             self.cursor = start;
             self.selection_anchor = None;
@@ -202,6 +264,7 @@ impl UiState {
         }
         if let Some(character) = self.input[self.cursor..].chars().next() {
             let end = self.cursor + character.len_utf8();
+            self.remember();
             self.input.replace_range(self.cursor..end, "");
             self.selection_anchor = None;
             self.completion_prefix = None;
@@ -279,14 +342,121 @@ const COMMAND_COMPLETIONS: &[&str] = &[
     "/new",
     "/resume",
     "/workspace",
+    "/add-dir",
     "/permissions",
+    "/permission",
     "/model",
     "/compact",
+    "/task",
+    "/tasks",
+    "/attach",
+    "/stop",
+    "/tree",
+    "/fork",
+    "/clone",
+    "/name",
+    "/export",
+    "/import",
+    "/delete",
+    "/worktree",
+    "/checkpoints",
+    "/restore",
+    "/checkpoint-cleanup",
+    "/reload",
+    "/edit",
+    "/hotkeys",
     "/doctor",
     "/skills",
     "/mcp",
     "/quit",
 ];
+
+fn configured_action(key: KeyEvent, config: &Config) -> Option<&'static str> {
+    let name = key_name(key)?;
+    const ACTIONS: &[&str] = &[
+        "quit",
+        "paste",
+        "undo",
+        "history_previous",
+        "history_next",
+        "search",
+        "editor",
+        "toggle_tools",
+        "toggle_thinking",
+    ];
+    ACTIONS.iter().copied().find(|action| {
+        config
+            .ui
+            .keybindings
+            .get(*action)
+            .is_some_and(|binding| binding == &name)
+    })
+}
+
+fn key_name(key: KeyEvent) -> Option<String> {
+    let mut parts = Vec::new();
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        parts.push("ctrl");
+    }
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        parts.push("alt");
+    }
+    if key.modifiers.contains(KeyModifiers::SHIFT) {
+        parts.push("shift");
+    }
+    let key = match key.code {
+        KeyCode::Char(character) => character.to_string(),
+        KeyCode::Enter => "enter".into(),
+        KeyCode::Esc => "escape".into(),
+        KeyCode::Backspace => "backspace".into(),
+        KeyCode::Delete => "delete".into(),
+        KeyCode::Left => "left".into(),
+        KeyCode::Right => "right".into(),
+        KeyCode::Up => "up".into(),
+        KeyCode::Down => "down".into(),
+        KeyCode::Home => "home".into(),
+        KeyCode::End => "end".into(),
+        KeyCode::PageUp => "pageup".into(),
+        KeyCode::PageDown => "pagedown".into(),
+        KeyCode::F(number) => format!("f{number}"),
+        _ => return None,
+    };
+    parts.push(&key);
+    Some(parts.join("-"))
+}
+
+fn paste_clipboard(state: &mut UiState, workspace: &Option<PathBuf>) {
+    match attachments::load_clipboard(workspace.as_deref()) {
+        Ok(attachment) => {
+            state.set_transient_status(format!(
+                "Attached {}; paste again for another.",
+                attachment.name
+            ));
+            state.attachments.push(attachment);
+        }
+        Err(error) => state.set_transient_status(format!("Attachment error: {error}")),
+    }
+}
+
+fn edit_composer(state: &mut UiState) -> Result<(), Box<dyn std::error::Error>> {
+    let mut temporary = tempfile::NamedTempFile::new()?;
+    use std::io::Write;
+    temporary.write_all(state.input.as_bytes())?;
+    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".into());
+    let status = std::process::Command::new(editor)
+        .arg(temporary.path())
+        .status()?;
+    if !status.success() {
+        state.append(&format!("Editor exited with {status}.\n"));
+        return Ok(());
+    }
+    state.input = std::fs::read_to_string(temporary.path())?;
+    state.cursor = state.input.len();
+    state.selection_anchor = None;
+    state.completion_prefix = None;
+    state.append("Composer text loaded from the external editor.\n");
+    Ok(())
+}
 
 fn previous_word_boundary(input: &str, cursor: usize) -> usize {
     let mut cursor = cursor.min(input.len());
@@ -427,6 +597,29 @@ async fn event_loop(
                     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                         continue;
                     }
+                    if let Some(action) = configured_action(key, &config) {
+                        match action {
+                            "quit" => break,
+                            "paste" => paste_clipboard(&mut state, &workspace),
+                            "undo" => state.restore_undo(),
+                            "history_previous" => state.history_previous(),
+                            "history_next" => state.history_next(),
+                            "search" => {
+                                state.search = Some(String::new());
+                                state.set_persistent_status("Transcript search: type a query, Enter to search, Esc to cancel.");
+                            }
+                            "editor" => {
+                                if let Err(error) = edit_composer(&mut state) {
+                                    state.append(&format!("Editor error: {error}\n"));
+                                }
+                            }
+                            "toggle_tools" => state.toggle_tool_blocks(),
+                            "toggle_thinking" => state.toggle_thinking_blocks(),
+                            _ => {}
+                        }
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
+                        continue;
+                    }
                     if key.code == KeyCode::Char('q')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                     {
@@ -449,6 +642,11 @@ async fn event_loop(
                                 state.set_transient_status(format!("Attachment error: {error}"))
                             }
                         }
+                        draw(terminal, &mut state, &config, runtime.workspace())?;
+                        continue;
+                    }
+                    if state.search.is_some() {
+                        handle_search_key(key, &mut state);
                         draw(terminal, &mut state, &config, runtime.workspace())?;
                         continue;
                     }
@@ -505,7 +703,15 @@ async fn event_loop(
                                 let cursor = state.input.len();
                                 state.move_cursor(cursor, select);
                             }
+                            KeyCode::Char('r') => {
+                                state.search = Some(String::new());
+                                state.set_persistent_status("Transcript search: type a query, Enter to search, Esc to cancel.");
+                            }
+                            KeyCode::Char('p') => state.history_previous(),
+                            KeyCode::Char('n') => state.history_next(),
+                            KeyCode::Char('z') => state.restore_undo(),
                             KeyCode::Char('w') => {
+                                state.remember();
                                 let start = previous_word_boundary(&state.input, state.cursor);
                                 state.input.replace_range(start..state.cursor, "");
                                 state.cursor = start;
@@ -513,12 +719,14 @@ async fn event_loop(
                                 state.completion_prefix = None;
                             }
                             KeyCode::Char('u') => {
+                                state.remember();
                                 state.input.replace_range(..state.cursor, "");
                                 state.cursor = 0;
                                 state.selection_anchor = None;
                                 state.completion_prefix = None;
                             }
                             KeyCode::Char('k') => {
+                                state.remember();
                                 state.input.replace_range(state.cursor.., "");
                                 state.selection_anchor = None;
                                 state.completion_prefix = None;
@@ -546,6 +754,13 @@ async fn event_loop(
                                 continue;
                             }
                             let input = state.input.clone();
+                            if !input.trim().is_empty() {
+                                state.history.push(input.clone());
+                                if state.history.len() > 100 {
+                                    state.history.remove(0);
+                                }
+                                state.history_index = None;
+                            }
                             let attachments = std::mem::take(&mut state.attachments);
                             state.input.clear();
                             state.cursor = 0;
@@ -564,24 +779,12 @@ async fn event_loop(
                                     &store,
                                     events_tx.clone(),
                                 ).await?;
+                            } else if state.running {
+                                state.queued.push((input, attachments));
+                                state.transcript.notice("Queued message; it will start after the current turn.");
+                                state.set_transient_status("Message queued.");
                             } else {
-                                state.transcript.user(input.clone());
-                                for attachment in &attachments {
-                                    state.transcript.notice(format!(
-                                        "Attached: {} ({})",
-                                        attachment.name, attachment.media_type
-                                    ));
-                                }
-                                state.running = true;
-                                state.spinner_frame = 0;
-                                state.set_persistent_status("Waiting for model");
-                                let task_runtime = runtime.clone();
-                                let task_driver = driver.clone();
-                                tokio::spawn(async move {
-                                    task_runtime
-                                        .run_with_attachments(&input, attachments, task_driver.as_ref())
-                                        .await;
-                                });
+                                start_prompt(&mut state, &runtime, &driver, input, attachments);
                             }
                         }
                         KeyCode::Left => {
@@ -623,6 +826,11 @@ async fn event_loop(
             event = events_rx.recv() => {
                 let Some(event) = event else { break; };
                 handle_event(event, &mut state);
+                if !state.running {
+                    if let Some((input, attachments)) = state.queued.pop() {
+                        start_prompt(&mut state, &runtime, &driver, input, attachments);
+                    }
+                }
                 draw(terminal, &mut state, &config, runtime.workspace())?;
             }
             _ = ui_tick.tick() => {
@@ -637,6 +845,69 @@ async fn event_loop(
         }
     }
     Ok(())
+}
+
+fn start_prompt(
+    state: &mut UiState,
+    runtime: &Arc<AgentRuntime>,
+    driver: &Arc<ChannelPermissionDriver>,
+    input: String,
+    attachments: Vec<Attachment>,
+) {
+    state.transcript.user(input.clone());
+    for attachment in &attachments {
+        state.transcript.notice(format!(
+            "Attached: {} ({})",
+            attachment.name, attachment.media_type
+        ));
+    }
+    state.running = true;
+    state.spinner_frame = 0;
+    state.set_persistent_status("Waiting for model");
+    let task_runtime = runtime.clone();
+    let task_driver = driver.clone();
+    tokio::spawn(async move {
+        task_runtime
+            .run_with_attachments(&input, attachments, task_driver.as_ref())
+            .await;
+    });
+}
+
+fn handle_search_key(key: KeyEvent, state: &mut UiState) {
+    match key.code {
+        KeyCode::Esc => {
+            state.search = None;
+            state.set_persistent_status("Search cancelled.");
+        }
+        KeyCode::Enter => {
+            let query = state.search.take().unwrap_or_default();
+            if query.trim().is_empty() {
+                state.set_transient_status("Search cancelled.");
+                return;
+            }
+            let matches = state.transcript.search(&query);
+            if matches.is_empty() {
+                state.append(&format!("No transcript matches for {query:?}.\n"));
+            } else {
+                state.append(&format!(
+                    "Transcript matches for {query:?}:\n{}\n",
+                    matches.join("\n---\n")
+                ));
+            }
+            state.set_transient_status(format!("Found {} transcript match(es).", matches.len()));
+        }
+        KeyCode::Backspace => {
+            if let Some(query) = &mut state.search {
+                query.pop();
+            }
+        }
+        KeyCode::Char(character) if key.modifiers.is_empty() => {
+            if let Some(query) = &mut state.search {
+                query.push(character);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn handle_event(event: Event, state: &mut UiState) {
@@ -657,6 +928,26 @@ fn handle_event(event: Event, state: &mut UiState) {
             state
                 .transcript
                 .notice(format!("Permission rule added: {rule}"));
+        }
+        Event::BackgroundStarted { task_id, command } => {
+            state
+                .transcript
+                .notice(format!("Started background task {task_id}: {command}\n"));
+        }
+        Event::BackgroundOutput { task_id, text } => {
+            state.transcript.notice(format!("[{task_id}] {text}\n"));
+        }
+        Event::BackgroundFinished {
+            task_id,
+            success,
+            exit_code,
+        } => {
+            state.transcript.notice(format!(
+                "Background task {task_id} finished (success={success}, exit={}).\n",
+                exit_code
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            ));
         }
         Event::TurnFinished { cancelled } => {
             state.running = false;
@@ -691,9 +982,10 @@ async fn handle_command(
     match command {
         "/help" => {
             state.append(
-                "Commands: /new /resume /workspace /permissions /model /compact /help /doctor /quit\n\
+                "Commands: /new /resume /workspace /add-dir /permissions /permission /model /compact /task /tasks /attach /stop /tree /fork /clone /name /export /import /delete /worktree /checkpoints /restore /checkpoint-cleanup /help /doctor /quit\n\
 /workspace PATH selects a project workspace; /workspace general returns to general chat.\n\
 Editing: arrows, Home/End, Backspace/Delete, Ctrl+←/→ words, Ctrl+A/E line, Ctrl+W/U/K delete.\n\
+History/undo/search: Ctrl+P/N, Ctrl+Z, Ctrl+R. External editor: /edit. Reload: /reload.\n\
 Selection: Shift+←/→ selects characters; Ctrl+Shift+←/→ selects words. Typing replaces a selection.\n\
 Scrolling: ↑/↓, PageUp/PageDown, mouse wheel, Ctrl+Home/End. New output follows unless scrolled.\n\
 Blocks: Ctrl+O toggles all tool calls; Ctrl+T toggles all thinking blocks, including new blocks.\n\
@@ -789,8 +1081,328 @@ Permission prompt: 1 once, 2 always, 3 deny. Esc interrupts a running turn. Ctrl
                 ));
             }
         }
-        "/compact" => {
-            state.append("Compact keeps the current append-only session; provider context is bounded by the selected model.\n");
+        "/add-dir" => {
+            if argument.is_empty() {
+                state.append("Usage: /add-dir PATH\n");
+            } else {
+                match runtime.add_workspace(std::path::Path::new(argument)) {
+                    Ok(()) => state.append(&format!("Added workspace: {argument}\n")),
+                    Err(error) => state.append(&format!("Workspace error: {error}\n")),
+                }
+            }
+        }
+        "/permission" => {
+            let mode = match argument {
+                "manual" => crate::config::PermissionMode::Manual,
+                "accept_edits" | "accept-edits" => crate::config::PermissionMode::AcceptEdits,
+                "plan" => crate::config::PermissionMode::Plan,
+                "auto" => crate::config::PermissionMode::Auto,
+                "dont_ask" | "dont-ask" => crate::config::PermissionMode::DontAsk,
+                "bypass" => crate::config::PermissionMode::Bypass,
+                _ => {
+                    state.append(
+                        "Usage: /permission manual|accept_edits|plan|auto|dont_ask|bypass\n",
+                    );
+                    return Ok(());
+                }
+            };
+            let mut next = runtime.config().await;
+            next.permissions.mode = mode;
+            next.validate()?;
+            next.save_user()?;
+            runtime.set_config(next).await;
+            state.append(&format!("Permission mode: {argument}\n"));
+        }
+        "/tree" => {
+            let sessions = store.list()?;
+            state.append(
+                &sessions
+                    .iter()
+                    .map(|session| {
+                        format!(
+                            "{} parent={} branch={} status={}\n",
+                            session.session_id,
+                            session.parent_id.as_deref().unwrap_or("-"),
+                            session.branch.as_deref().unwrap_or("-"),
+                            session.status.as_deref().unwrap_or("active")
+                        )
+                    })
+                    .collect::<String>(),
+            );
+        }
+        "/fork" => {
+            let mut parts = argument.split_whitespace();
+            let id = parts.next().ok_or("usage: /fork SESSION_ID [BRANCH]")?;
+            let branch = parts.next();
+            let data = store.fork(id, None, branch)?;
+            *runtime = Arc::new(AgentRuntime::resume(
+                config.clone(),
+                workspace.clone(),
+                store.clone(),
+                &data.session_id,
+                events_tx.clone(),
+            )?);
+            state.append(&format!("Forked session {} as {}.\n", id, data.session_id));
+        }
+        "/clone" => {
+            let id = argument;
+            if id.is_empty() {
+                state.append("Usage: /clone SESSION_ID\n");
+            } else {
+                let data = store.clone_session(id)?;
+                *runtime = Arc::new(AgentRuntime::resume(
+                    config.clone(),
+                    workspace.clone(),
+                    store.clone(),
+                    &data.session_id,
+                    events_tx.clone(),
+                )?);
+                state.append(&format!("Cloned session {id} as {}.\n", data.session_id));
+            }
+        }
+        "/name" => {
+            if argument.is_empty() {
+                state.append("Usage: /name NAME\n");
+            } else {
+                let id = runtime.session_id().to_string();
+                let data = store.rename(&id, argument)?;
+                state.append(&format!(
+                    "Renamed session {} to {}.\n",
+                    data.session_id, argument
+                ));
+            }
+        }
+        "/export" => {
+            let mut parts = argument.split_whitespace();
+            let id = parts
+                .next()
+                .ok_or("usage: /export SESSION_ID [jsonl|html] [FILE]")?;
+            let format = parts.next().unwrap_or("jsonl");
+            let path = parts.next();
+            let text = match format {
+                "jsonl" => store.export_jsonl(id)?,
+                "html" => store.export_html(id)?,
+                _ => return Err(format!("unknown export format {format}").into()),
+            };
+            if let Some(path) = path {
+                std::fs::write(path, text)?;
+                state.append(&format!("Exported session {id} to {path}.\n"));
+            } else {
+                state.append(&text);
+            }
+        }
+        "/import" => {
+            let mut parts = argument.split_whitespace();
+            let path = parts.next().ok_or("usage: /import FILE [SESSION_ID]")?;
+            let id = parts
+                .next()
+                .map(str::to_string)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let data = store.import_jsonl(&id, &std::fs::read_to_string(path)?)?;
+            *runtime = Arc::new(AgentRuntime::resume(
+                config.clone(),
+                workspace.clone(),
+                store.clone(),
+                &data.session_id,
+                events_tx.clone(),
+            )?);
+            state.append(&format!("Imported session {}.\n", data.session_id));
+        }
+        "/delete" => {
+            if argument.is_empty() {
+                state.append("Usage: /delete SESSION_ID\n");
+            } else {
+                store.delete(argument)?;
+                state.append(&format!("Deleted session {argument}.\n"));
+            }
+        }
+        "/worktree" => {
+            let mut parts = argument.split_whitespace();
+            let action = parts.next().unwrap_or_default().to_string();
+            let path = parts.next().map(str::to_string);
+            let branch = parts.next().map(str::to_string);
+            if action.is_empty() || (action == "add" && path.is_none()) {
+                state.append("Usage: /worktree list|add PATH [BRANCH]|remove PATH\n");
+            } else {
+                let mut args = vec![action.clone()];
+                if let Some(path) = &path {
+                    args.push(path.clone());
+                }
+                if let Some(branch) = &branch {
+                    args.push(branch.clone());
+                }
+                let mut added = false;
+                match management::run("worktree", &args, config, store, workspace.as_deref()).await
+                {
+                    Ok(output) => {
+                        added = action == "add";
+                        state.append(&format!("{output}\n"));
+                    }
+                    Err(error) => state.append(&format!("Worktree error: {error}\n")),
+                }
+                if added {
+                    if let Some(path) = path {
+                        let path = match crate::workspace::resolve_worktree_path(
+                            workspace.as_deref(),
+                            &path,
+                        ) {
+                            Ok(path) => path,
+                            Err(error) => {
+                                state.append(&format!("Worktree error: {error}\n"));
+                                return Ok(());
+                            }
+                        };
+                        match crate::workspace::canonicalize_directory(&path) {
+                            Ok(path) => {
+                                let new_workspace = Some(path.clone());
+                                match AgentRuntime::start(
+                                    config.clone(),
+                                    new_workspace.clone(),
+                                    store.clone(),
+                                    events_tx.clone(),
+                                ) {
+                                    Ok(new_runtime) => {
+                                        *workspace = new_workspace;
+                                        *runtime = Arc::new(new_runtime);
+                                        state.transcript = Transcript::new();
+                                        state.running = false;
+                                        state.queued.clear();
+                                        state.attachments.clear();
+                                        state.collapse_all_tools = false;
+                                        state.collapse_all_thinking = false;
+                                        state.set_transient_status("Worktree selected");
+                                    }
+                                    Err(error) => {
+                                        state.append(&format!("Runtime error: {error}\n"))
+                                    }
+                                }
+                            }
+                            Err(error) => state.append(&format!("Worktree error: {error}\n")),
+                        }
+                    }
+                }
+            }
+        }
+        "/checkpoints" => match runtime.checkpoints().list(Some(runtime.session_id())) {
+            Ok(checkpoints) => {
+                if checkpoints.is_empty() {
+                    state.append("No file-edit checkpoints for this session.\n");
+                } else {
+                    state.append(
+                        &checkpoints
+                            .iter()
+                            .map(|checkpoint| {
+                                format!("{}  {}\n", checkpoint.id, checkpoint.path.display())
+                            })
+                            .collect::<String>(),
+                    );
+                }
+            }
+            Err(error) => state.append(&format!("Checkpoint error: {error}\n")),
+        },
+        "/restore" => {
+            if argument.is_empty() {
+                state.append("Usage: /restore CHECKPOINT_ID\n");
+            } else {
+                match runtime.restore_checkpoint(argument) {
+                    Ok(path) => state.append(&format!("Restored file edit: {}\n", path.display())),
+                    Err(error) => state.append(&format!("Checkpoint error: {error}\n")),
+                }
+            }
+        }
+        "/checkpoint-cleanup" => {
+            let mut parts = argument.split_whitespace();
+            let days = parts
+                .next()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(30);
+            let max_files = parts
+                .next()
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(100);
+            match runtime.checkpoints().cleanup(days, max_files) {
+                Ok(removed) => state.append(&format!("Removed {removed} old checkpoints.\n")),
+                Err(error) => state.append(&format!("Checkpoint error: {error}\n")),
+            }
+        }
+        "/reload" => {
+            let next = Config::load(None, workspace.as_deref())?;
+            let session_id = runtime.session_id().to_string();
+            *runtime = Arc::new(AgentRuntime::resume(
+                next.clone(),
+                workspace.clone(),
+                store.clone(),
+                &session_id,
+                events_tx.clone(),
+            )?);
+            *config = next;
+            state.append("Reloaded configuration, skills, hooks, and MCP servers.\n");
+        }
+        "/edit" => edit_composer(state)?,
+        "/hotkeys" => {
+            state.append(
+                "Keys: Ctrl+Q quit; Ctrl+V paste; Ctrl+Z undo; Ctrl+P/N history;\n\
+Ctrl+R transcript search; Ctrl+O tools; Ctrl+T thinking; Ctrl+←/→ words;\n\
+Shift+←/→ characters; Ctrl+Shift+←/→ words; Ctrl+A/E line; Ctrl+W/U/K delete;\n\
+Ctrl+Home/End, arrows, PageUp/PageDown, and mouse wheel scroll.\n",
+            );
+        }
+        "/compact" => match runtime.compact().await {
+            Ok(summary) => state.append(&format!("Compacted conversation.\nSummary: {summary}\n")),
+            Err(error) => state.append(&format!("Compaction error: {error}\n")),
+        },
+        "/task" => {
+            if argument.is_empty() {
+                state.append("Usage: /task COMMAND\n");
+            } else if let Some(workspace) = workspace {
+                match runtime.background().spawn(argument, workspace).await {
+                    Ok(task_id) => state.append(&format!("Started background task {task_id}.\n")),
+                    Err(error) => state.append(&format!("Background error: {error}\n")),
+                }
+            } else {
+                state.append("Select a workspace before starting a background task.\n");
+            }
+        }
+        "/tasks" => {
+            let tasks = runtime.background().list().await;
+            if tasks.is_empty() {
+                state.append("No background tasks.\n");
+            } else {
+                state.append(
+                    &tasks
+                        .iter()
+                        .map(|task| format!("{}  {:?}  {}\n", task.id, task.status, task.command))
+                        .collect::<String>(),
+                );
+            }
+        }
+        "/attach" => {
+            if argument.is_empty() {
+                state.append("Usage: /attach TASK_ID\n");
+            } else {
+                match runtime.background().get(argument).await {
+                    Ok(task) => state.append(&format!(
+                        "Task {} {:?}; exit={}; output:\n{}",
+                        task.id,
+                        task.status,
+                        task.exit_code
+                            .map(|code| code.to_string())
+                            .unwrap_or_else(|| "running".into()),
+                        task.output
+                    )),
+                    Err(error) => state.append(&format!("Background error: {error}\n")),
+                }
+            }
+        }
+        "/stop" => {
+            if argument.is_empty() {
+                state.append("Usage: /stop TASK_ID\n");
+            } else {
+                match runtime.background().stop(argument).await {
+                    Ok(()) => state.append(&format!("Stopping background task {argument}.\n")),
+                    Err(error) => state.append(&format!("Background error: {error}\n")),
+                }
+            }
         }
         "/doctor" => {
             state.append(&format!(
@@ -1121,7 +1733,16 @@ fn push_markdown_entry(
     lines.push(Line::default());
 }
 
+#[cfg(test)]
 fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>, usize) {
+    transcript_text_mode(state, palette, false)
+}
+
+fn transcript_text_mode(
+    state: &UiState,
+    palette: TerminalPalette,
+    plain: bool,
+) -> (Text<'static>, usize) {
     let mut lines = Vec::new();
     if state.transcript.is_empty() {
         push_entry(
@@ -1135,24 +1756,32 @@ fn transcript_text(state: &UiState, palette: TerminalPalette) -> (Text<'static>,
         for entry in state.transcript.entries() {
             match entry {
                 TranscriptEntry::User { text } => {
-                    push_markdown_entry(
-                        &mut lines,
-                        "you",
-                        text,
-                        palette.user,
-                        palette.text,
-                        &palette,
-                    );
+                    if plain {
+                        push_entry(&mut lines, "you", text, palette.user, palette.text);
+                    } else {
+                        push_markdown_entry(
+                            &mut lines,
+                            "you",
+                            text,
+                            palette.user,
+                            palette.text,
+                            &palette,
+                        );
+                    }
                 }
                 TranscriptEntry::Assistant { text } => {
-                    push_markdown_entry(
-                        &mut lines,
-                        "hermorah",
-                        text,
-                        palette.accent,
-                        palette.text,
-                        &palette,
-                    );
+                    if plain {
+                        push_entry(&mut lines, "hermorah", text, palette.accent, palette.text);
+                    } else {
+                        push_markdown_entry(
+                            &mut lines,
+                            "hermorah",
+                            text,
+                            palette.accent,
+                            palette.text,
+                            &palette,
+                        );
+                    }
                 }
                 TranscriptEntry::Thinking { text, .. } => {
                     let collapsed = state.collapse_all_thinking;
@@ -1335,7 +1964,7 @@ fn draw(
         let (body, _) = if let Some(sessions) = &state.picker {
             picker_text(sessions, state.picker_index, palette)
         } else {
-            transcript_text(state, palette)
+            transcript_text_mode(state, palette, config.ui.plain_text)
         };
         let body = Paragraph::new(body)
             .style(Style::default().fg(palette.text))
@@ -1645,6 +2274,28 @@ mod tests {
                 .expect("bold span should be rendered");
             assert!(bold.style.add_modifier.contains(Modifier::BOLD));
         }
+    }
+
+    #[test]
+    fn composer_history_undo_and_transcript_search_work_together() {
+        let mut state = UiState::new();
+        state.replace_selection("hello");
+        state.restore_undo();
+        assert!(state.input.is_empty());
+
+        state.history = vec!["first".into(), "second".into()];
+        state.history_previous();
+        assert_eq!(state.input, "second");
+        state.history_previous();
+        assert_eq!(state.input, "first");
+        state.history_next();
+        assert_eq!(state.input, "second");
+
+        state.transcript.user("Alpha project");
+        state.transcript.assistant_delta("Beta result");
+        assert_eq!(state.transcript.search("alpha"), vec!["Alpha project"]);
+        assert_eq!(state.transcript.search("BETA"), vec!["Beta result"]);
+        assert!(state.transcript.search("missing").is_empty());
     }
 
     #[test]

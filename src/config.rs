@@ -1,3 +1,6 @@
+use crate::hooks::HooksConfig;
+use crate::memory::MemoryConfig;
+use crate::sandbox::SandboxConfig;
 use crate::state;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
@@ -44,6 +47,33 @@ pub struct Config {
     pub ui: UiConfig,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
+    #[serde(default)]
+    pub hooks: HooksConfig,
+    #[serde(default)]
+    pub sandbox: SandboxConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthConfig {
+    #[serde(default)]
+    pub profiles: BTreeMap<String, AccountProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountProfile {
+    pub provider: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub api_key_env: String,
+    #[serde(default)]
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -118,6 +148,10 @@ impl Config {
             agent: AgentConfig::default(),
             ui: UiConfig::default(),
             mcp: McpConfig::default(),
+            memory: MemoryConfig::default(),
+            hooks: HooksConfig::default(),
+            sandbox: SandboxConfig::default(),
+            auth: AuthConfig::default(),
         }
     }
 
@@ -321,6 +355,9 @@ impl Config {
                 }
             }
         }
+        self.sandbox.validate().map_err(|error| {
+            ConfigError::Invalid(format!("sandbox configuration is invalid: {error}"))
+        })?;
         for rule in self
             .permissions
             .allow
@@ -410,10 +447,29 @@ impl Config {
         }
         let yaml =
             serde_yaml::to_string(self).map_err(|error| ConfigError::Invalid(error.to_string()))?;
-        std::fs::write(&path, yaml).map_err(|source| ConfigError::Read {
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))
+                .map_err(|source| ConfigError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+        use std::io::Write;
+        temporary
+            .write_all(yaml.as_bytes())
+            .map_err(|source| ConfigError::Read {
+                path: path.clone(),
+                source,
+            })?;
+        temporary.flush().map_err(|source| ConfigError::Read {
             path: path.clone(),
             source,
         })?;
+        temporary
+            .persist(&path)
+            .map_err(|error| ConfigError::Read {
+                path: path.clone(),
+                source: error.error,
+            })?;
         Ok(path)
     }
 }
@@ -546,6 +602,8 @@ impl Default for SearchConfig {
 #[serde(deny_unknown_fields)]
 pub struct PermissionConfig {
     #[serde(default)]
+    pub mode: PermissionMode,
+    #[serde(default)]
     pub default: PermissionDecision,
     #[serde(default)]
     pub allow: Vec<String>,
@@ -558,12 +616,25 @@ pub struct PermissionConfig {
 impl Default for PermissionConfig {
     fn default() -> Self {
         Self {
+            mode: PermissionMode::Manual,
             default: PermissionDecision::Allow,
             allow: Vec::new(),
             ask: Vec::new(),
             deny: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    #[default]
+    Manual,
+    AcceptEdits,
+    Plan,
+    Auto,
+    DontAsk,
+    Bypass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -605,12 +676,22 @@ impl Default for AgentConfig {
 pub struct UiConfig {
     #[serde(default)]
     pub theme: UiTheme,
+    /// Optional action-to-key bindings. Actions include quit, paste, undo,
+    /// history_previous, history_next, search, editor, toggle_tools, and
+    /// toggle_thinking. Key names use forms such as `ctrl+x` and `f2`.
+    #[serde(default)]
+    pub keybindings: BTreeMap<String, String>,
+    /// Render message bodies as plain text instead of styled Markdown.
+    #[serde(default)]
+    pub plain_text: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: UiTheme::Dark,
+            keybindings: BTreeMap::new(),
+            plain_text: false,
         }
     }
 }
@@ -660,6 +741,33 @@ fn merge_yaml(base: Value, overlay: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_and_account_settings_round_trip() {
+        let mut config = Config::fresh();
+        config.ui.plain_text = true;
+        config.ui.keybindings.insert("undo".into(), "ctrl+u".into());
+        config.auth.profiles.insert(
+            "work".into(),
+            AccountProfile {
+                provider: "echo".into(),
+                api_key: String::new(),
+                api_key_env: "EXAMPLE_API_KEY".into(),
+                model: "echo/demo".into(),
+            },
+        );
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        let restored: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert!(restored.ui.plain_text);
+        assert_eq!(
+            restored.ui.keybindings.get("undo").map(String::as_str),
+            Some("ctrl+u")
+        );
+        assert_eq!(
+            restored.auth.profiles.get("work").unwrap().model,
+            "echo/demo"
+        );
+    }
 
     #[test]
     fn default_config_is_valid_offline() {

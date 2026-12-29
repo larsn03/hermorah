@@ -3,10 +3,11 @@
 > **Status:** v1 implementation specification. The current Rust implementation
 > includes the shared agent runtime, providers, bounded tools, permission gates,
 > JSONL sessions, attachments, Agent Skills, MCP tools, Ratatui terminal UI,
-> GPUI desktop shell, diagnostics, and the
-> selected **Apocryphal Archive** artwork. This supersedes the AxolCode v0.2
-> prototype description in this directory. Research and API details were checked
-> on **2026-12-27**.
+> GPUI desktop shell, diagnostics, headless/RPC/SDK invocation, account and
+> package management, compaction, background tasks, checkpoints, lifecycle hooks,
+> and the selected **Apocryphal Archive** artwork. This supersedes the AxolCode
+> v0.2 prototype description in this directory. Research and API details were
+> checked on **2026-12-29**.
 
 ## 1. Product definition
 
@@ -59,7 +60,9 @@ Shared AgentRuntime
   provider stream → normalized tool calls → permission gate → tools → results
         │                         │
         ├── event stream ────────┼──► Terminal UI (Ratatui)
-        └── event stream ────────┴──► GPUI desktop
+        ├── event stream ────────┼──► GPUI desktop
+        ├── event stream ────────┼──► headless output / newline-JSON RPC
+        └── background/checkpoint/hook events ─► the same persistent journal
 ```
 
 A small Cargo package can start with these modules:
@@ -75,8 +78,14 @@ A small Cargo package can start with these modules:
 - `src/skills.rs`: Agent Skill discovery and lazy instruction loading.
 - `src/mcp.rs`: stdio and streamable-HTTP MCP tool connections.
 - `src/markdown.rs`: frontend-independent CommonMark/GFM parsing and styled lines.
-- `src/tui.rs`: terminal rendering, cursor editing, attachments, and command completion.
-- `src/desktop.rs`: GPUI views, window state, and desktop actions.
+- `src/invocation.rs`: headless output and newline-JSON RPC commands.
+- `src/sdk.rs` and `sdk/`: Rust, Node/Bun, and Python wrappers around the shared runtime/RPC.
+- `src/management.rs`: session, package, provider/account, MCP, and worktree management.
+- `src/background.rs`: supervised shell tasks with stable IDs and typed events.
+- `src/checkpoints.rs`: byte-preserving file-edit snapshots and restoration.
+- `src/hooks.rs`, `src/memory.rs`, and `src/sandbox.rs`: lifecycle hooks, local context, and sandbox policy.
+- `src/tui.rs`: terminal rendering, cursor editing, attachments, history, search, and command completion.
+- `src/desktop.rs`: GPUI views, window state, desktop actions, and matching composer behavior.
 
 The core must not depend on either UI crate. Useful dependencies are `clap`,
 `tokio`, `reqwest`, `serde`, `serde_yaml`, `thiserror`, `uuid`, `ratatui`, `gpui`,
@@ -109,12 +118,13 @@ The v1 tool set is intentionally small:
 | `glob`, `grep` | Bounded file search within the workspace. |
 | `web_search`, `web_fetch` | SearXNG search and bounded readable-text fetching. |
 | `todo` | A visible checklist for multi-step research and coding tasks. |
+| `background` | Start a supervised shell task with a stable ID and streamed output events. |
 | `skill_list`, `skill_read` | Discover installed Agent Skills and load full instructions lazily. |
 | `mcp__server__tool` | Execute namespaced tools from configured stdio or streamable-HTTP MCP servers. |
 
 File and clipboard attachments are limited to 4 MiB. The terminal's **Ctrl+V**
 pastes clipboard images as PNG, clipboard text as a plain-text document, and a
-clipboard path to an existing file as that attachment. The composer displays
+clipboard path to an existing file as that attachment in either frontend. The composer displays
 each pending item inline as an `[image: ...]` or `[document: ...]` marker. When
 there is no text character at the cursor, Backspace or Delete removes the most
 recent marker and its attachment. Images and binary documents use base64, while
@@ -146,8 +156,8 @@ desktop frontends; scrolling and collapsing remain available for the full histor
 
 ## 5. Pi-style permissions
 
-Hermorah follows Pi's permission-gate model rather than inventing a `manual`,
-`accept_edits`, `plan`, or `yolo` mode enum. In the checked Pi source, a
+Hermorah follows Pi's permission-gate model and adds explicit policy modes for
+`manual`, `accept-edits`, `plan`, `auto`, `dont-ask`, and `bypass`. In the checked Pi source, a
 `tool_call` extension handler can inspect or mutate a call and return
 `{ block: true, reason }`; Pi's examples include a dangerous-command gate and a
 separate read-only plan-mode extension. Pi's older documentation also describes
@@ -259,8 +269,11 @@ collapses or expands all tool calls, while Ctrl+T collapses or expands all
 thinking blocks. Both settings apply to blocks created after the toggle as well
 as existing blocks. The
 unframed layout follows the quiet, chat-first styling of Pi and Claude Code.
-Slash commands include `/new`, `/resume`, `/permissions`, `/model`, `/compact`,
-`/skills`, `/mcp`, `/help`, `/doctor`, and `/quit`. `Ctrl+V` pastes a clipboard
+Slash commands include `/new`, `/resume`, `/permissions`, `/permission`, `/model`,
+`/compact`, `/skills`, `/mcp`, `/workspace`, `/add-dir`, `/tree`, `/fork`, `/clone`,
+`/name`, `/export`, `/import`, `/delete`, `/task`, `/tasks`, `/attach`, `/stop`,
+`/checkpoints`, `/restore`, `/checkpoint-cleanup`, `/worktree`, `/edit`, `/reload`,
+`/hotkeys`, `/help`, `/doctor`, and `/quit`. `Ctrl+V` pastes a clipboard
 attachment, while `Ctrl+Q` or `/quit` exits and `Esc` interrupts a running turn.
 Both frontends offer the
 same **once**, **always**, and **deny** choices in permission prompts. Violet
@@ -291,7 +304,11 @@ streaming answers, tool details, diffs, permission dialogs,
 settings, and keyboard/mouse interaction through native GPUI views. The
 titlebar and status area have violet separator rows, and a running turn displays
 a loading symbol with the readable status `Waiting for model`. Its transient
-status messages also expire after three seconds.
+status messages also expire after three seconds. The desktop composer accepts
+`/quit` and `/worktree list|add PATH [BRANCH]|remove PATH`; worktree creation
+uses the same management implementation and shared runtime as the terminal.
+Desktop keyboard controls include **Ctrl+Q**, **Ctrl+O**, **Ctrl+T**, **Ctrl+V**,
+and the configurable keybinding actions.
 
 Both interfaces use the same permission decisions and session events. Neither
 UI executes tools independently of the core.
@@ -357,17 +374,19 @@ personality or dialogue. The final release should test the selected mark at
 
 ## 9. Implementation plan
 
-| Milestone | Deliverable and exit criteria |
+| Phase | Deliverable and exit criteria |
 |---|---|
-| **M0 — scaffold** | Create the Cargo package, CLI parser, YAML validation, workspace resolver, and state-directory bootstrap. Test all three requested invocation forms and the reserved `desktop` path case. |
-| **M1 — core runtime** | Implement providers, normalized tool calls, the agent loop, Pi-style permission gates and rules, path confinement, and bounded tool execution. Add unit tests for allowed, asked, denied, blocked, and non-interactive operations. |
-| **M2 — TUI and sessions** | Implement the Ratatui interface, streaming events, permission dialogs, interrupts, cursor editing with Ctrl+arrow word jumps, Shift and Ctrl+Shift arrow selection, selection replacement/deletion, command/model completion, scrolling, append-only JSONL sessions, resume, and a session picker. |
-| **M3 — research and diagnostics** | Implement SearXNG search, web fetch, and `hermorah doctor`. Test a JSON-enabled instance and a JSON-disabled 403 response. |
-| **M4 — desktop** | Implement the GPUI shell using the shared runtime and a custom client-side titlebar with window controls. Smoke-test window creation, titlebar actions, session selection, streaming, and permission approval. |
-| **M5 — v1 polish** | Add themes, documentation, error reporting, release binaries, and end-to-end tests. Require `cargo fmt --check`, `cargo clippy --all-targets`, and `cargo test` before release. |
+| **0 — common contracts** | Define the shared runtime, typed event stream, session journal, permission policy, workspace confinement, and frontend-independent presentation model. |
+| **1 — invocation surfaces** | Preserve `hermorah`, `hermorah .`, and `hermorah desktop`; add headless output, newline-JSON RPC, and Rust/Node/Python SDK wrappers. Keep protocol output on stdout and diagnostics on stderr. |
+| **2 — configuration, security, and memory** | Add permission modes, persistent approvals, additional workspaces, local instructions/memory, lifecycle hooks, sandbox policy, package/provider/MCP/account management, and atomic configuration saves. |
+| **3 — sessions and context** | Support names, trees, forks/clones, JSONL/HTML import/export, provider-backed compaction, complete message restoration, file-edit checkpoints, and legacy JSONL compatibility. |
+| **4 — execution environments** | Add supervised background shell tasks, captured output, cancellation with explicit `Stopped` status, and shared runtime integration for model and terminal invocation. |
+| **5 — interactive parity** | Add composer undo, history, queued prompts, transcript search, external editing, configurable keybindings, plain-text accessibility mode, and desktop attachment parity while preserving existing scrolling, Markdown, themes, collapsing, and status behavior. |
+| **6 — validation and documentation** | Validate formatting, Clippy, tests, builds, terminal/desktop smoke tests, sample configuration, and migration behavior. Native X11 checks require the system `libxkbcommon-x11` development library. |
 
-Later iterations can add skills, MCP, hooks, SSH execution, compaction, OAuth,
-background bash tasks, and subagents without changing the CLI contract.
+Core phases 0–5 are implemented in the working tree. Optional later parity work
+can include Pi's built-in `codemode` and `tool_search` extensions, SSH execution,
+subagents, and fuller OAuth flows without changing the CLI contract.
 
 ## 10. Research references
 

@@ -160,13 +160,44 @@ pub enum PermissionResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    MessageDelta { text: String },
-    ThinkingDelta { text: String },
-    ToolStarted { call: ToolCall },
-    ToolFinished { result: ToolResult },
-    PermissionRequested { request: PermissionRequest },
-    PermissionChanged { rule: String },
-    TurnFinished { cancelled: bool },
-    Error { message: String },
-    Info { message: String },
+    MessageDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    ToolStarted {
+        call: ToolCall,
+    },
+    ToolFinished {
+        result: ToolResult,
+    },
+    PermissionRequested {
+        request: PermissionRequest,
+    },
+    PermissionChanged {
+        rule: String,
+    },
+    TurnFinished {
+        cancelled: bool,
+    },
+    BackgroundStarted {
+        task_id: String,
+        command: String,
+    },
+    BackgroundOutput {
+        task_id: String,
+        text: String,
+    },
+    BackgroundFinished {
+        task_id: String,
+        success: bool,
+        exit_code: Option<i32>,
+    },
+    Error {
+        message: String,
+    },
+    Info {
+        message: String,
+    },
 }

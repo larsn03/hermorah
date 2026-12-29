@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[cfg(feature = "desktop")]
+use crate::attachments;
+#[cfg(feature = "desktop")]
 use crate::config::UiTheme;
 #[cfg(feature = "desktop")]
 use crate::markdown::{parse as parse_markdown, MarkdownLineKind, MarkdownStyle};
@@ -14,6 +16,8 @@ use crate::presentation::{Transcript, TranscriptEntry};
 use crate::runtime::{AgentRuntime, ChannelPermissionDriver};
 #[cfg(feature = "desktop")]
 use crate::session::SessionSummary;
+#[cfg(feature = "desktop")]
+use crate::types::Attachment;
 #[cfg(feature = "desktop")]
 use crate::types::{Event, PermissionRequest, PermissionResponse};
 #[cfg(feature = "desktop")]
@@ -182,6 +186,12 @@ struct DesktopView {
     collapse_all_thinking: bool,
     active_session: String,
     input: String,
+    attachments: Vec<Attachment>,
+    undo: Vec<String>,
+    history: Vec<String>,
+    history_index: Option<usize>,
+    search: Option<String>,
+    queued: Vec<(String, Vec<Attachment>)>,
     workspace_input: String,
     picking_workspace: bool,
     pending: Option<PermissionRequest>,
@@ -210,7 +220,7 @@ impl DesktopView {
         let events_task = cx.spawn(async move |this, cx| {
             while let Some(event) = events_rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    this.handle_event(event);
+                    this.handle_event(event, cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -248,6 +258,12 @@ impl DesktopView {
             collapse_all_thinking: false,
             active_session,
             input: String::new(),
+            attachments: Vec::new(),
+            undo: Vec::new(),
+            history: Vec::new(),
+            history_index: None,
+            search: None,
+            queued: Vec::new(),
             workspace_input: String::new(),
             picking_workspace: false,
             pending: None,
@@ -290,7 +306,7 @@ impl DesktopView {
         true
     }
 
-    fn handle_event(&mut self, event: Event) {
+    fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::MessageDelta { text } => self.transcript.assistant_delta(&text),
             Event::ThinkingDelta { text } => self.transcript.thinking_delta(&text),
@@ -305,11 +321,33 @@ impl DesktopView {
                 self.transcript
                     .notice(format!("Permission rule added: {rule}"));
             }
+            Event::BackgroundStarted { task_id, command } => {
+                self.transcript
+                    .notice(format!("Started background task {task_id}: {command}\n"));
+            }
+            Event::BackgroundOutput { task_id, text } => {
+                self.transcript.notice(format!("[{task_id}] {text}\n"));
+            }
+            Event::BackgroundFinished {
+                task_id,
+                success,
+                exit_code,
+            } => {
+                self.transcript.notice(format!(
+                    "Background task {task_id} finished (success={success}, exit={}).\n",
+                    exit_code
+                        .map(|code| code.to_string())
+                        .unwrap_or_else(|| "unknown".into())
+                ));
+            }
             Event::TurnFinished { cancelled } => {
                 self.running = false;
                 self.set_transient_status(if cancelled { "Interrupted" } else { "Ready" });
                 self.transcript.finish();
                 self.sessions = self.store.list().unwrap_or_default();
+                if let Some((input, attachments)) = self.queued.pop() {
+                    self.start_prompt(cx, input, attachments);
+                }
             }
             Event::Error { message } => {
                 self.running = false;
@@ -348,21 +386,191 @@ impl DesktopView {
         }
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.pending.is_some() || self.running || self.input.trim().is_empty() {
+    fn remember_input(&mut self) {
+        self.undo.push(self.input.clone());
+        if self.undo.len() > 50 {
+            self.undo.remove(0);
+        }
+    }
+
+    fn restore_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(input) = self.undo.pop() {
+            self.input = input;
+            self.set_transient_status("Restored composer text.");
+            cx.notify();
+        }
+    }
+
+    fn history_previous(&mut self, cx: &mut Context<Self>) {
+        if self.history.is_empty() {
             return;
         }
-        let input = self.input.clone();
-        self.input.clear();
+        let index = self
+            .history_index
+            .map(|index| index.saturating_sub(1))
+            .unwrap_or(self.history.len() - 1);
+        self.history_index = Some(index);
+        self.input = self.history[index].clone();
+        cx.notify();
+    }
+
+    fn history_next(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.history_index else {
+            return;
+        };
+        if index + 1 >= self.history.len() {
+            self.history_index = None;
+            self.input.clear();
+        } else {
+            self.history_index = Some(index + 1);
+            self.input = self.history[index + 1].clone();
+        }
+        cx.notify();
+    }
+
+    fn start_prompt(
+        &mut self,
+        cx: &mut Context<Self>,
+        input: String,
+        attachments: Vec<Attachment>,
+    ) {
         self.transcript.user(input.clone());
+        for attachment in &attachments {
+            self.transcript.notice(format!(
+                "Attached: {} ({})",
+                attachment.name, attachment.media_type
+            ));
+        }
         self.running = true;
         self.set_persistent_status("Waiting for model");
         let runtime = self.runtime.clone();
         let driver = self.driver.clone();
         tokio::spawn(async move {
-            runtime.run(&input, driver.as_ref()).await;
+            runtime
+                .run_with_attachments(&input, attachments, driver.as_ref())
+                .await;
         });
         cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() || (self.input.trim().is_empty() && self.attachments.is_empty()) {
+            return;
+        }
+        let input = self.input.clone();
+        self.history.push(input.clone());
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
+        self.history_index = None;
+        self.input.clear();
+        let attachments = std::mem::take(&mut self.attachments);
+        if input.starts_with('/') && attachments.is_empty() {
+            if input == "/quit" {
+                cx.quit();
+                return;
+            }
+            if input == "/worktree" || input.starts_with("/worktree ") {
+                self.run_worktree(cx, input);
+                return;
+            }
+        }
+        if self.running {
+            self.queued.push((input, attachments));
+            self.transcript
+                .notice("Queued message; it will start after the current turn.");
+            self.set_transient_status("Message queued.");
+        } else {
+            self.start_prompt(cx, input, attachments);
+        }
+        cx.notify();
+    }
+
+    fn run_worktree(&mut self, cx: &mut Context<Self>, input: String) {
+        let mut config = self.config.clone();
+        let store = self.store.clone();
+        let workspace = self.workspace.clone();
+        let events_tx = self.events_tx.clone();
+        cx.spawn(async move |this, cx| {
+            let argument = input.trim().strip_prefix("/worktree").unwrap_or_default();
+            let mut parts = argument.split_whitespace();
+            let action = parts.next().unwrap_or_default().to_string();
+            let path = parts.next().map(str::to_string);
+            let branch = parts.next().map(str::to_string);
+            let valid = !action.is_empty() && (action != "add" || path.is_some());
+            let result = if valid {
+                let mut args = vec![action.clone()];
+                if let Some(path) = &path {
+                    args.push(path.clone());
+                }
+                if let Some(branch) = &branch {
+                    args.push(branch.clone());
+                }
+                crate::management::run("worktree", &args, &mut config, &store, workspace.as_deref())
+                    .await
+                    .map_err(|error| error.to_string())
+            } else {
+                Ok("Usage: /worktree list|add PATH [BRANCH]|remove PATH".into())
+            };
+            let added = valid && action == "add" && result.is_ok();
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(output) => this.transcript.notice(output),
+                    Err(error) => this.transcript.error(format!("Worktree error: {error}")),
+                }
+                if added {
+                    if let Some(path) = path {
+                        let resolved = crate::workspace::resolve_worktree_path(
+                            this.workspace.as_deref(),
+                            &path,
+                        )
+                        .and_then(|path| {
+                            crate::workspace::canonicalize_directory(&path)
+                                .map_err(|error| std::io::Error::other(error.to_string()))
+                        });
+                        match resolved {
+                            Ok(path) => {
+                                if this.running {
+                                    this.runtime.cancel();
+                                }
+                                match AgentRuntime::start(
+                                    config.clone(),
+                                    Some(path.clone()),
+                                    store.clone(),
+                                    events_tx.clone(),
+                                ) {
+                                    Ok(runtime) => {
+                                        this.workspace = Some(path);
+                                        this.active_session = runtime.session_id().to_string();
+                                        this.runtime = Arc::new(runtime);
+                                        this.transcript = Transcript::new();
+                                        this.running = false;
+                                        this.queued.clear();
+                                        this.attachments.clear();
+                                        this.search = None;
+                                        this.pending = None;
+                                        this.picking_workspace = false;
+                                        this.workspace_input.clear();
+                                        this.collapse_all_tools = false;
+                                        this.collapse_all_thinking = false;
+                                        this.sessions = store.list().unwrap_or_default();
+                                        this.set_transient_status("Worktree selected");
+                                    }
+                                    Err(error) => {
+                                        this.transcript.error(format!("Runtime error: {error}"));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                this.transcript.error(format!("Worktree error: {error}"));
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn new_chat(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -379,6 +587,11 @@ impl DesktopView {
                 self.active_session = runtime.session_id().to_string();
                 self.runtime = Arc::new(runtime);
                 self.transcript = Transcript::new();
+                self.running = false;
+                self.queued.clear();
+                self.attachments.clear();
+                self.search = None;
+                self.pending = None;
                 self.collapse_all_tools = false;
                 self.collapse_all_thinking = false;
                 self.set_transient_status("New chat ready");
@@ -395,19 +608,28 @@ impl DesktopView {
         }
         match crate::workspace::canonicalize_directory(std::path::Path::new(path)) {
             Ok(path) => {
-                self.workspace = Some(path.clone());
+                let new_workspace = Some(path.clone());
                 self.picking_workspace = false;
                 self.workspace_input.clear();
+                if self.running {
+                    self.runtime.cancel();
+                }
                 match AgentRuntime::start(
                     self.config.clone(),
-                    self.workspace.clone(),
+                    new_workspace.clone(),
                     self.store.clone(),
                     self.events_tx.clone(),
                 ) {
                     Ok(runtime) => {
+                        self.workspace = new_workspace;
                         self.active_session = runtime.session_id().to_string();
                         self.runtime = Arc::new(runtime);
                         self.transcript = Transcript::new();
+                        self.running = false;
+                        self.queued.clear();
+                        self.attachments.clear();
+                        self.search = None;
+                        self.pending = None;
                         self.collapse_all_tools = false;
                         self.collapse_all_thinking = false;
                         self.set_transient_status("Workspace selected");
@@ -467,6 +689,10 @@ impl DesktopView {
                 self.active_session = session.session_id.clone();
                 self.transcript = restored;
                 self.running = false;
+                self.queued.clear();
+                self.attachments.clear();
+                self.search = None;
+                self.pending = None;
                 self.collapse_all_tools = false;
                 self.collapse_all_thinking = false;
                 self.transcript
@@ -478,7 +704,62 @@ impl DesktopView {
         cx.notify();
     }
 
+    fn open_editor(&mut self, cx: &mut Context<Self>) {
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let mut temporary = tempfile::NamedTempFile::new()?;
+            use std::io::Write;
+            temporary.write_all(self.input.as_bytes())?;
+            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".into());
+            let status = std::process::Command::new(editor)
+                .arg(temporary.path())
+                .status()?;
+            if !status.success() {
+                return Err(format!("Editor exited with {status}").into());
+            }
+            self.input = std::fs::read_to_string(temporary.path())?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.set_transient_status("Composer text loaded from editor."),
+            Err(error) => self.transcript.error(format!("Editor error: {error}")),
+        }
+        cx.notify();
+    }
+
     fn on_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if let Some(action) = configured_desktop_action(event, &self.config) {
+            match action {
+                "quit" => cx.quit(),
+                "paste" => match attachments::load_clipboard(self.workspace.as_deref()) {
+                    Ok(attachment) => {
+                        self.attachments.push(attachment);
+                        self.set_transient_status("Clipboard attachment added.");
+                    }
+                    Err(error) => self.set_transient_status(format!("Attachment error: {error}")),
+                },
+                "undo" => self.restore_undo(cx),
+                "history_previous" => self.history_previous(cx),
+                "history_next" => self.history_next(cx),
+                "search" => {
+                    self.search = Some(String::new());
+                    self.set_persistent_status(
+                        "Transcript search: type a query, Enter to search, Esc to cancel.",
+                    );
+                }
+                "editor" => self.open_editor(cx),
+                "toggle_tools" => {
+                    self.collapse_all_tools = !self.collapse_all_tools;
+                    self.set_transient_status("Tool call collapse state changed.");
+                }
+                "toggle_thinking" => {
+                    self.collapse_all_thinking = !self.collapse_all_thinking;
+                    self.set_transient_status("Thinking block collapse state changed.");
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         if self.pending.is_some() {
             match event.keystroke.key.as_str() {
                 "1" | "enter" => self.approve(PermissionResponse::Once, cx),
@@ -486,6 +767,92 @@ impl DesktopView {
                 "3" | "escape" => self.approve(PermissionResponse::Deny, cx),
                 _ => {}
             }
+            return;
+        }
+        if self.search.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.search = None;
+                    self.set_persistent_status("Search cancelled.");
+                }
+                "enter" => {
+                    let query = self.search.take().unwrap_or_default();
+                    if query.trim().is_empty() {
+                        self.set_transient_status("Search cancelled.");
+                    } else {
+                        let matches = self.transcript.search(&query);
+                        if matches.is_empty() {
+                            self.transcript
+                                .notice(format!("No transcript matches for {query:?}."));
+                        } else {
+                            self.transcript.notice(format!(
+                                "Transcript matches for {query:?}:\n{}",
+                                matches.join("\n---\n")
+                            ));
+                        }
+                        self.set_transient_status(format!(
+                            "Found {} transcript match(es).",
+                            matches.len()
+                        ));
+                    }
+                }
+                "backspace" => {
+                    if let Some(query) = &mut self.search {
+                        query.pop();
+                    }
+                }
+                _ => {
+                    if !event.keystroke.modifiers.modified() {
+                        if let Some(text) = &event.keystroke.key_char {
+                            if let Some(query) = &mut self.search {
+                                query.push_str(text);
+                            }
+                        }
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if event.keystroke.modifiers.control {
+            match event.keystroke.key.as_str() {
+                "q" => cx.quit(),
+                "o" => {
+                    self.collapse_all_tools = !self.collapse_all_tools;
+                    self.set_transient_status(if self.collapse_all_tools {
+                        "Tool calls collapsed, including new calls."
+                    } else {
+                        "Tool calls expanded."
+                    });
+                }
+                "t" => {
+                    self.collapse_all_thinking = !self.collapse_all_thinking;
+                    self.set_transient_status(if self.collapse_all_thinking {
+                        "Thinking blocks collapsed, including new blocks."
+                    } else {
+                        "Thinking blocks expanded."
+                    });
+                }
+                "z" => self.restore_undo(cx),
+                "p" => self.history_previous(cx),
+                "n" => self.history_next(cx),
+                "r" => {
+                    self.search = Some(String::new());
+                    self.set_persistent_status(
+                        "Transcript search: type a query, Enter to search, Esc to cancel.",
+                    );
+                }
+                "e" => self.open_editor(cx),
+                "v" => match attachments::load_clipboard(self.workspace.as_deref()) {
+                    Ok(attachment) => {
+                        self.attachments.push(attachment);
+                        self.set_transient_status("Clipboard attachment added.");
+                    }
+                    Err(error) => self.set_transient_status(format!("Attachment error: {error}")),
+                },
+                _ => {}
+            }
+            cx.notify();
             return;
         }
         match event.keystroke.key.as_str() {
@@ -499,8 +866,11 @@ impl DesktopView {
             "backspace" => {
                 if self.picking_workspace {
                     self.workspace_input.pop();
-                } else {
+                } else if !self.input.is_empty() {
+                    self.remember_input();
                     self.input.pop();
+                } else if self.attachments.pop().is_some() {
+                    self.set_transient_status("Removed the most recent attachment.");
                 }
                 cx.notify();
             }
@@ -516,6 +886,7 @@ impl DesktopView {
                     if self.picking_workspace {
                         self.workspace_input.push_str(text);
                     } else {
+                        self.remember_input();
                         self.input.push_str(text);
                     }
                     cx.notify();
@@ -723,6 +1094,7 @@ impl DesktopView {
                     palette,
                     self.collapse_all_tools,
                     self.collapse_all_thinking,
+                    self.config.ui.plain_text,
                 ));
             }
         }
@@ -756,12 +1128,20 @@ impl Render for DesktopView {
                 "Send",
             )
         } else {
+            let markers = self
+                .attachments
+                .iter()
+                .map(|attachment| format!("[{:?}: {}]", attachment.kind, attachment.name))
+                .collect::<Vec<_>>()
+                .join(" ");
             (
                 "MESSAGE",
-                if self.input.is_empty() {
+                if self.input.is_empty() && markers.is_empty() {
                     "> Ask Hermorah…".into()
-                } else {
+                } else if markers.is_empty() {
                     format!("> {}", self.input)
+                } else {
+                    format!("> {} {}", self.input, markers)
                 },
                 "Send",
             )
@@ -965,7 +1345,7 @@ impl Render for DesktopView {
                                         div()
                                             .text_xs()
                                             .text_color(palette.muted)
-                                            .child("Enter to send · Esc to interrupt"),
+                                            .child("Enter send · Ctrl+E editor · Ctrl+R search · Ctrl+Z undo · Esc interrupt"),
                                     ),
                             ),
                     )
@@ -1116,6 +1496,7 @@ fn render_transcript_entry(
     palette: DesktopPalette,
     collapsed_tools: bool,
     collapsed_thinking: bool,
+    plain: bool,
 ) -> impl IntoElement {
     let mut card = div().flex().flex_col().gap_1().p_2();
     match entry {
@@ -1126,7 +1507,11 @@ fn render_transcript_entry(
                     .flex_col()
                     .gap_1()
                     .child(div().text_xs().text_color(palette.user).child("YOU"))
-                    .child(render_desktop_markdown(text, palette)),
+                    .child(if plain {
+                        div().text_sm().child(text.clone()).into_any()
+                    } else {
+                        render_desktop_markdown(text, palette).into_any()
+                    }),
             );
         }
         TranscriptEntry::Assistant { text } => {
@@ -1136,7 +1521,11 @@ fn render_transcript_entry(
                     .flex_col()
                     .gap_1()
                     .child(div().text_xs().text_color(palette.accent).child("HERMORAH"))
-                    .child(render_desktop_markdown(text, palette)),
+                    .child(if plain {
+                        div().text_sm().child(text.clone()).into_any()
+                    } else {
+                        render_desktop_markdown(text, palette).into_any()
+                    }),
             );
         }
         TranscriptEntry::Thinking { text, .. } => {
@@ -1286,6 +1675,62 @@ fn render_transcript_entry(
 }
 
 #[cfg(feature = "desktop")]
+fn configured_desktop_action(event: &gpui::KeyDownEvent, config: &Config) -> Option<&'static str> {
+    let mut parts = Vec::new();
+    if event.keystroke.modifiers.control {
+        parts.push("ctrl");
+    }
+    if event.keystroke.modifiers.alt {
+        parts.push("alt");
+    }
+    if event.keystroke.modifiers.shift {
+        parts.push("shift");
+    }
+    parts.push(event.keystroke.key.as_str());
+    let name = parts.join("-");
+    desktop_action_for_name(&name, config)
+}
+
+#[cfg(feature = "desktop")]
+fn desktop_action_for_name(name: &str, config: &Config) -> Option<&'static str> {
+    const ACTIONS: &[&str] = &[
+        "quit",
+        "paste",
+        "undo",
+        "history_previous",
+        "history_next",
+        "search",
+        "editor",
+        "toggle_tools",
+        "toggle_thinking",
+    ];
+    ACTIONS.iter().copied().find(|action| {
+        let configured = config
+            .ui
+            .keybindings
+            .get(*action)
+            .is_some_and(|binding| binding == name);
+        configured || default_desktop_binding(action).is_some_and(|binding| binding == name)
+    })
+}
+
+#[cfg(feature = "desktop")]
+fn default_desktop_binding(action: &str) -> Option<&'static str> {
+    match action {
+        "quit" => Some("ctrl+q"),
+        "paste" => Some("ctrl+v"),
+        "undo" => Some("ctrl+z"),
+        "history_previous" => Some("ctrl+p"),
+        "history_next" => Some("ctrl+n"),
+        "search" => Some("ctrl+r"),
+        "editor" => Some("ctrl+e"),
+        "toggle_tools" => Some("ctrl+o"),
+        "toggle_thinking" => Some("ctrl+t"),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "desktop")]
 fn format_session_date(value: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(value)
         .map(|date| date.format("%b %d · %H:%M").to_string())
@@ -1347,4 +1792,28 @@ fn button(
         .cursor_pointer()
         .child(label.to_string())
         .on_click(listener)
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_and_custom_desktop_bindings_are_discoverable() {
+        let mut config = Config::fresh();
+        assert_eq!(desktop_action_for_name("ctrl+q", &config), Some("quit"));
+        assert_eq!(
+            desktop_action_for_name("ctrl+o", &config),
+            Some("toggle_tools")
+        );
+        assert_eq!(
+            desktop_action_for_name("ctrl+t", &config),
+            Some("toggle_thinking")
+        );
+
+        config.ui.keybindings.insert("quit".into(), "f2".into());
+        assert_eq!(desktop_action_for_name("f2", &config), Some("quit"));
+        assert_eq!(desktop_action_for_name("ctrl+q", &config), Some("quit"));
+        assert_eq!(desktop_action_for_name("ctrl+x", &config), None);
+    }
 }

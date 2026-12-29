@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::permissions::{resolve_path, PermissionError};
+use crate::sandbox::{authorize_call, command as sandbox_command, SandboxConfig, SandboxError};
 use crate::types::{ToolCall, ToolResult};
 use futures_util::StreamExt;
 use regex::Regex;
@@ -7,7 +8,6 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::process::Command as TokioCommand;
 use walkdir::WalkDir;
 
 #[derive(Debug, Error)]
@@ -18,6 +18,8 @@ pub enum ToolError {
     WorkspaceRequired(String),
     #[error("permission check failed: {0}")]
     Permission(#[from] PermissionError),
+    #[error("sandbox check failed: {0}")]
+    Sandbox(#[from] SandboxError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("HTTP request failed: {0}")]
@@ -35,12 +37,13 @@ pub async fn execute_tool(
     workspace: Option<&Path>,
     config: &Config,
 ) -> Result<ToolResult, ToolError> {
+    authorize_call(call, workspace, &config.sandbox)?;
     let limit = config.agent.output_char_limit;
     match call.name.as_str() {
         "read" => read_tool(call, workspace, limit),
         "write" => write_tool(call, workspace),
         "edit" => edit_tool(call, workspace),
-        "bash" => bash_tool(call, workspace, limit).await,
+        "bash" => bash_tool(call, workspace, limit, &config.sandbox).await,
         "glob" => glob_tool(call, workspace),
         "grep" => grep_tool(call, workspace, limit),
         "web_search" => web_search_tool(call, config, limit).await,
@@ -159,32 +162,18 @@ fn edit_tool(call: &ToolCall, workspace: Option<&Path>) -> Result<ToolResult, To
     Ok(result)
 }
 
-fn shell_command(command_text: &str) -> TokioCommand {
-    #[cfg(windows)]
-    {
-        let mut command = TokioCommand::new("cmd");
-        command.arg("/C").arg(command_text);
-        command
-    }
-    #[cfg(not(windows))]
-    {
-        let mut command = TokioCommand::new("sh");
-        command.arg("-c").arg(command_text);
-        command
-    }
-}
-
 async fn bash_tool(
     call: &ToolCall,
     workspace: Option<&Path>,
     limit: usize,
+    sandbox: &SandboxConfig,
 ) -> Result<ToolResult, ToolError> {
     let workspace = workspace_for(call, workspace)?;
     let command_text = required_str(call, "command")?;
     let timeout_seconds = optional_usize(call, "timeout_seconds")
         .unwrap_or(10)
         .clamp(1, 60) as u64;
-    let mut command = shell_command(command_text);
+    let mut command = sandbox_command(command_text, workspace, sandbox)?;
     command.current_dir(workspace).kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(timeout_seconds), command.output())
         .await
